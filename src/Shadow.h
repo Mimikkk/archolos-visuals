@@ -20,4 +20,8 @@ namespace Gothic_II_Addon {
   bool Grass_Near(IDirect3DDevice9* device, const Place& place);
   void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
   void Grass_Drop();
+
+  // Sparks.cpp
+  void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, const Lamps& lamps, const float strength[3], int height);
+  void Sparks_Drop();
 }

@@ -23,6 +23,11 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `AmbientOcclusion` | Contact shadows where things stand on the ground, and soft shade in corners |
 | `LampLight` | Lamps, torches and fires light everything around them, pixel by pixel. Fires reach further than in the original |
 | `GlowingAir` | The air around torches, fires and spells glows, with smoke and dust in it (volumetric light) |
+| `Sparks` | Sparks rise from fires and torches, spells have glitter around them |
+| `Dust` | Dust in the light of lamps and in the sun |
+| `Fireflies` | At night above grass, when it does not rain. They light the ground below them |
+| `HeatHaze` | The air above fires shimmers |
+| `FireShadows` | The three nearest fires throw shadows that dance with the flames |
 | `InsideLight` | Caves and houses are a little brighter |
 | `ReflectedLight` | Surfaces throw their color on what is next to them (global illumination, as far as the picture shows it) |
 | `Water` | The sea has waves with crests, surf and foam. Lakes and rivers are a mirror that never stands quite still. Soft reflections, a color that depends on the depth |

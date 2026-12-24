@@ -13,7 +13,7 @@ namespace Gothic_II_Addon {
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 // root, then: side and height of the corner, a number that is different for each tuft, direction
-struct Corner { float x, y, z, side, up, chance, turn; };
+struct GrassCorner { float x, y, z, side, up, chance, turn; };
 struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT triangles = 0; bool ready = false; };
 static std::unordered_map<unsigned, Field> g_fields;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
@@ -34,7 +34,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
   field.ready = true;
   static std::vector<GrassGround> ground;
   Scene_Grass(cx, cz, ground);
-  static std::vector<Corner> corners;
+  static std::vector<GrassCorner> corners;
   corners.clear();
   g_seed = (unsigned)(cx * 7919 + cz * 104729) | 1;
   float rest = 0;
@@ -56,7 +56,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
   }
   field.triangles = (UINT)corners.size() / 3;
   if (!field.triangles) return;
-  const UINT bytes = (UINT)(corners.size() * sizeof(Corner));
+  const UINT bytes = (UINT)(corners.size() * sizeof(GrassCorner));
   void* to = nullptr;
   if (FAILED(device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &field.buffer, nullptr)) || FAILED(field.buffer->Lock(0, bytes, &to, 0))) { Drop(field.buffer); field.triangles = 0; return; }
   memcpy(to, corners.data(), bytes);
@@ -97,7 +97,7 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   device->SetVertexShaderConstantF(48, set, 1);
   for (auto& f : g_fields) {
     if (!f.second.buffer) continue;
-    device->SetStreamSource(0, f.second.buffer, 0, sizeof(Corner));
+    device->SetStreamSource(0, f.second.buffer, 0, sizeof(GrassCorner));
     device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, f.second.triangles);
   }
 }

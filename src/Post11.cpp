@@ -61,16 +61,16 @@ static ID3D11VertexShader* g_vs = nullptr;
 static ID3D11Buffer* g_numbers = nullptr;
 static ID3D11SamplerState* g_sampler = nullptr;
 static ID3D11RasterizerState* g_raster = nullptr;
-struct Picture {
+struct Picture11 {
   ID3D11Texture2D* texture = nullptr;
   ID3D11ShaderResourceView* read = nullptr;
   ID3D11RenderTargetView* write = nullptr;
   void Clear() { Drop(read); Drop(write); Drop(texture); }
 };
-static Picture g_copy, g_small[2];
+static Picture11 g_copy, g_small[2];
 static D3D11_TEXTURE2D_DESC g_size{};
 
-static bool Make(Picture& p, UINT width, UINT height, DXGI_FORMAT format, const char* what) {
+static bool Make(Picture11& p, UINT width, UINT height, DXGI_FORMAT format, const char* what) {
   p.Clear();
   D3D11_TEXTURE2D_DESC d{};
   d.Width = width; d.Height = height; d.MipLevels = d.ArraySize = 1; d.Format = format; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -121,7 +121,7 @@ static bool Prepare() {
   return g_ready;
 }
 
-static void Pass(int shader, const Picture& from, const Picture* soft, ID3D11RenderTargetView* to, float stepX = 0, float stepY = 0) {
+static void Pass(int shader, const Picture11& from, const Picture11* soft, ID3D11RenderTargetView* to, float stepX = 0, float stepY = 0) {
   D3D11_TEXTURE2D_DESC in{}, out{};
   from.texture->GetDesc(&in);
   ID3D11Resource* target = nullptr;

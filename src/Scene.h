@@ -23,6 +23,8 @@ namespace Gothic_II_Addon {
   // ground where grass grows, one triangle. dense: 1 = a meadow
   struct GrassGround { float p[3][3]; float dense; };
   void Scene_Grass(int x, int z, std::vector<GrassGround>& out);
+  // how green the surrounding is, 0 to 1. Looked up once for each square
+  float Scene_Green(float x, float z);
   void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out);
   void Scene_Mesh(const void* mesh, std::vector<ScenePoint>& out);
 }

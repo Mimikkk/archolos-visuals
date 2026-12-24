@@ -39,6 +39,9 @@ float4 Rain : register(c40);
 float4 Shore : register(c63);
 // how much brighter caves and houses are, how much the air around lamps glows
 float4 Inside : register(c64);
+// the first lamps throw shadows. x: how many of them, up to three, w: how strong
+float4 Fires : register(c65);
+sampler FireMap : register(s11);
 // the glow of the air, half size
 sampler Air : register(s10);
 // from the world to the shadow maps: detailed and wide. x: strength
@@ -222,6 +225,36 @@ float4 PS_CornerBlur(float2 t : TEXCOORD0) : COLOR {
     all += w;
   }
   return sum / all;
+}
+
+// Shadows of fires: from each place towards the fire, over the picture. Whoever sits in between is in the way
+float FireLit(float3 p, float4 lamp, float turn) {
+  float3 to = lamp.xyz - p;
+  float l = length(to), dark = 0, thick = 45 + l * 0.02;
+  // the fire itself, its wood and its stones throw none
+  float stop = 1 - min(62 / max(l, 1), 0.8);
+  for (int j = 0; j < 20; j++) {
+    // close steps near the place, wide ones near the fire
+    float s = (j + turn) / 20;
+    float3 q = p + to * (s * s * stop);
+    float2 g = OnScreen(float3(q.xy, max(q.z, 1)));
+    float behind = q.z - tex2Dlod(Picture, float4(saturate(g), 0, 0)).a;
+    dark = max(dark, step(1.2 + q.z * 0.004, behind) * step(behind, thick));
+  }
+  return 1 - dark * step(l, lamp.w * 1.15) * step(40, l);
+}
+float4 PS_Fire(float2 t : TEXCOORD0) : COLOR {
+  float d = Raw(t), z = Far(d);
+  float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
+  float turn = frac(52.9829189 * frac(dot(t / Pixel.xy, float2(0.06711056, 0.00583715))));
+  p += n * (1.5 + z * 0.004);
+  float3 lit = 1;
+  [branch] if (z < 3500) {
+    lit.x = FireLit(p, Lamp[0], turn);
+    [branch] if (Fires.x > 1) lit.y = FireLit(p, Lamp[1], turn);
+    [branch] if (Fires.x > 2) lit.z = FireLit(p, Lamp[2], turn);
+  }
+  return float4(lit, 1);
 }
 
 // Edges: along an edge the picture is mixed with the neighbour on the side that differs more (after FXAA by Timothy Lottes)
@@ -594,11 +627,17 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 
     [branch] if (Light.x > 0 && Light.z > 0 && clear > 0) {
       float3 sum = 0, wide = 0;
+      // how much of the light of up to three fires gets here
+      float3 fire = 1;
+      [branch] if (Fires.w > 0) fire = lerp(1, tex2Dlod(FireMap, float4(t, 0, 0)).rgb, saturate(Fires.w));
       for (int i = 0; i < 12; i++) {
         [branch] if (i >= Light.z) break;
+        float past = i < 1 ? fire.x : i < 2 ? fire.y : i < 3 ? fire.z : 1;
         float3 v = Lamp[i].xyz - p;
         float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
-        sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1)));
+        sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1))) * past;
+        // the game lights things by itself as well, and knows no shadows
+        c *= 1 - 0.55 * (1 - past) * smoothstep(0, 0.55, near);
         // what the walls around a lamp throw back fills the room, softly and much further than its own light. Only if the lamp can be seen
         float reach = saturate(1 - l / (Lamp[i].w * 2.4 + 250));
         wide += LampColor[i].rgb * abs(LampColor[i].a) * reach * reach * (0.75 + 0.25 * dot(v, n) / max(l, 1));
@@ -984,6 +1023,107 @@ float4 PS_ReliefLit(float4 light : COLOR0, float2 lit : TEXCOORD0, float2 uv : T
 float4 PS_Shade(float2 t : TEXCOORD0) : COLOR { return float4(tex2D(Picture, t).aaa * 0.7 + tex2D(Picture, t).rgb, 1); }
 
 )HLSL" R"HLSL(
+// Little things that shine. x: which kind, y: how strong, z: size of a pixel
+float4 SparkSet : register(c49);
+float4 SparkKind : register(c66);
+float Sin01(float a) { return 0.5 + 0.5 * sin(a); }
+void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 color : TEXCOORD1, out float4 at : TEXCOORD2) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w), p = 0, w = 0;
+  float time = Above.w, size = 0;
+  color = 0;
+  if (SparkSet.x < 0.5) {
+    // each card belongs to one lamp. A flame sends sparks up, magic has glitter around it
+    float which = floor(seed.x * 12);
+    float4 lamp = 0, shine = 0;
+    for (int i = 0; i < 12; i++) { float is = i == which; lamp += Lamp[i] * is; shine += LampColor[i] * is; }
+    float there = which < Light.z && shine.a > 0.05, fire = shine.r > shine.b * 2;
+    float own = frac(seed.x * 12);
+    if (fire > 0.5) {
+      float life = frac(time * (0.22 + 0.25 * seed.y) + seed.z), big = saturate(lamp.w / 850) * (lamp.w < 700 ? 0.6 : 1);
+      float turn = seed.w * 6.28 + time * (1.5 + 2 * own) + life * 5, out_ = (5 + 24 * life * (0.4 + own)) * big;
+      w = float3(cos(turn) * out_ + 13 * sin(time * 0.7 + seed.y * 9) * life, -38 * big + life * (90 + 150 * own) * big, sin(turn) * out_);
+      size = (0.55 + 0.75 * seed.y) * (1 - life * 0.6);
+      // yellow, then red, then gone. Not every spark is there all the time
+      color.rgb = lerp(float3(1.0, 0.72, 0.30), float3(1.0, 0.22, 0.04), saturate(life * 1.5)) * smoothstep(0, 0.08, life) * (1 - smoothstep(0.55, 1, life));
+      color.rgb *= (0.55 + 0.45 * sin(time * 23 + seed.w * 60)) * step(own, 0.35 + 0.65 * big) * step(0.3, big) * 1.7;
+    } else {
+      float turn = seed.w * 6.28 + time * (0.35 + 0.5 * own) * (seed.y > 0.5 ? 1 : -1), high = (seed.z - 0.5) * 2;
+      float far_ = (12 + 75 * seed.y) * (0.75 + 0.25 * sin(time * 0.8 + seed.z * 20));
+      w = float3(cos(turn) * far_, high * 55 + 9 * sin(time * 1.1 + seed.x * 80), sin(turn) * far_);
+      size = 0.5 + 0.6 * own;
+      color.rgb = shine.rgb / max(max(shine.r, shine.g), max(shine.b, 0.01)) * pow(Sin01(time * (2 + 3 * own) + seed.w * 40), 3) * 1.1;
+      color.rgb = lerp(color.rgb, max(color.r, max(color.g, color.b)), 0.25);
+    }
+    color.rgb *= there * SparkSet.y * saturate(shine.a * 1.5) * saturate(1.6 - lamp.z / 1600);
+    p = lamp.xyz + FromWorld(w);
+  } else if (SparkSet.x < 1.5) {
+    // dust fills a box around the camera that moves along without being seen: what leaves on one side comes back on the other
+    float3 box = float3(760, 460, 760), drift = float3(6 * time + 14 * sin(time * 0.21 + seed.w * 6), -2.2 * time + 10 * sin(time * 0.33 + seed.x * 6), 4 * time + 14 * sin(time * 0.17 + seed.y * 6));
+    w = (frac(seed.xyz + (drift - eye) / box) - 0.5) * box;
+    p = FromWorld(w);
+    float3 lit = 0;
+    for (int i = 0; i < 12; i++) {
+      float l = length(Lamp[i].xyz - p), near = saturate(1 - l / max(Lamp[i].w * 0.95, 1));
+      lit += LampColor[i].rgb * (i < Light.z) * saturate(LampColor[i].a * 2) * near * near;
+    }
+    size = 0.22 + 0.30 * seed.w;
+    // a grain turns, and flashes when its flat side looks here
+    float flash = 0.30 + 0.9 * pow(Sin01(time * (0.9 + 1.7 * seed.w) + seed.z * 50), 6), rim = saturate((0.5 - max(abs(w.x) / box.x, abs(w.z) / box.z)) * 8) * saturate((0.5 - abs(w.y) / box.y) * 8);
+    color.rgb = lit * flash * rim * saturate((p.z - 25) / 40) * SparkSet.y * 2.6;
+    // sunbeams: how much sun there is the pixel finds out
+    float to = saturate(dot(normalize(p), SunWay.xyz));
+    color.a = flash * rim * saturate((p.z - 25) / 40) * SparkSet.y * (0.10 + 0.9 * to * to * to) * 0.55;
+  } else {
+    float3 box = float3(2400, 260, 2400);
+    float2 way = float2(sin(time * 0.31 + seed.x * 40) * 110 + sin(time * 0.83 + seed.y * 30) * 35, cos(time * 0.27 + seed.z * 40) * 110 + cos(time * 0.71 + seed.w * 30) * 35);
+    w.xz = (frac(seed.xy + (way - eye.xz) / box.xz) - 0.5) * box.xz;
+    // the height belongs to the world as well, not to the player, who jumps and gets knocked about. Only which ones are seen depends on the player
+    float low = Weather.w - 70, high = frac(seed.z + (25 * sin(time * 0.9 + seed.w * 20) - low) / 330);
+    w.y = low + high * 330 - eye.y;
+    p = FromWorld(w);
+    float blink = pow(Sin01(time * (0.8 + 0.7 * seed.w) + seed.x * 60), 2) * saturate((0.5 - max(abs(w.x), abs(w.z)) / box.x) * 6) * saturate((0.5 - abs(high - 0.5)) * 5);
+    color.rgb = float3(0.72, 1.0, 0.30) * blink * SparkSet.y;
+    size = SparkSet.x < 2.5 ? 130 : 1.6;
+  }
+  // never smaller than a pixel: less bright instead
+  float pixel = p.z * View.w * SparkSet.z * 0.75, wide = max(size, pixel);
+  float thin = size / wide;
+  color *= thin * thin * 0.6 + thin * 0.4;
+  // room for the halo
+  float grow = SparkSet.x < 1.5 ? 4 : SparkSet.x < 2.5 ? 1 : 11;
+  float gone = p.z < 12 || color.r + color.g + color.b + color.a < 0.004;
+  p.xy += k * wide * grow;
+  o = gone ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * 0.5, p.z);
+  t = float4(k, grow, size);
+  at = float4(p, 0);
+}
+float4 PS_Spark(float4 t : TEXCOORD0, float4 color : TEXCOORD1, float4 at : TEXCOORD2) : COLOR {
+  float2 s = OnScreen(at.xyz);
+  float d = tex2Dlod(Depth, float4(s, 0, 0)).r, z = Sky(d) ? 1e6 : Far(d);
+  float r = length(t.xy);
+  clip(1 - r);
+  [branch] if (SparkKind.x > 1.5 && SparkKind.x < 2.5) {
+    // the light of a firefly on the ground: by the way from the place there to the firefly
+    float3 there = Place(s, min(z, 1e5)), mid = float3(at.xy - t.xy * t.w, at.z);
+    float near = saturate(1 - length(there - mid) / t.w);
+    return float4(color.rgb * near * near * 5, 0);
+  }
+  // behind something: gone, and softly
+  float seen = saturate((z - at.z) / 6);
+  float core = saturate(1.35 - r * t.z), halo = pow(1 - r, 3) * 0.22;
+  // a firefly glows, it does not only shine
+  if (SparkKind.x > 2.5) halo = pow(1 - r, 3) * 0.5;
+  float3 c = color.rgb;
+  [branch] if (SparkKind.x > 0.5 && SparkKind.x < 1.5 && color.a > 0.002 && ShadowSet.x > 0) {
+    // dust in the sun, but not in the shade
+    float4 w = float4(ToWorld(at.xyz) + float3(World[0].w, World[1].w, World[2].w), 1);
+    float3 m = float3(dot(ShadowNear[0], w), dot(ShadowNear[1], w), dot(ShadowNear[2], w));
+    float sun = step(m.z - 0.0003, tex2Dlod(NearMap, float4(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5, 0, 0)).r) * (max(abs(m.x), abs(m.y)) < 1);
+    c += SunColor.rgb * color.a * sun * saturate(ShadowSet.x);
+  }
+  return float4(c * (core * core + halo) * seen, 0);
+}
+
 // Light in the air. How much of a lamp's light the dust along the look sends to the eye can be written down exactly, without steps:
 // the look goes past the lamp, and the closer it gets, the more there is. It ends where the wall is, so pillars stand in front of the glow
 float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
@@ -992,10 +1132,17 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   float far_ = (Sky(d) ? 30000 : Far(d)) * length(way), time = Above.w;
   way = normalize(way);
   float3 sum = 0;
+  float heat = 0;
   for (int i = 0; i < 12; i++) {
     [branch] if (i >= Light.z) break;
     float3 to = Lamp[i].xyz;
     float reach = Lamp[i].w * 1.25, along = dot(to, way), past = sqrt(max(dot(to, to) - along * along, 0));
+    // hot air rises above fires: a column that gets wider
+    [branch] if (LampColor[i].a > 0.05 && LampColor[i].r > LampColor[i].b * 2 && Lamp[i].w > 450 && along > 40 && far_ > along - 20) {
+      float3 from_ = ToWorld(way * along - to);
+      float up = from_.y + 25, wide = length(from_.xz) / (22 + max(up, 0) * 0.16);
+      heat += exp(-wide * wide) * smoothstep(0, 25, up) * (1 - smoothstep(60, 190, up)) * LampColor[i].a * saturate(260 / along) * smoothstep(120, 320, along);
+    }
     [branch] if (past < reach && LampColor[i].a > 0.01) {
       // only the part of the way that is within reach of the lamp
       float half_ = sqrt(reach * reach - past * past), from = max(along - half_, 0), end = min(along + half_, far_);
@@ -1010,7 +1157,7 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   }
   // by day the glow drowns in the light. In rain there is more to shine on
   float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;
-  return float4(sum * 9.5 * Inside.y * (1 - 0.85 * day) * (1 + 0.5 * Clouds.y), 1);
+  return float4(sum * 9.5 * Inside.y * (1 - 0.85 * day) * (1 + 0.5 * Clouds.y), saturate(heat));
 }
 
 // Rays: the bright sky near the sun, with holes where something stands in front of it ...
@@ -1035,6 +1182,10 @@ float4 PS_Ray(float2 t : TEXCOORD0) : COLOR {
 }
 
 float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
+  // hot air over fires bends the picture behind it
+  float heat = tex2Dlod(Air, float4(t, 0, 0)).a * Inside.z;
+  float2 hot = float2(t.x * SunPlace.w * 34, t.y * 34 + Above.w * 2.6);
+  t += (float2(Noises(hot).x, Noises(hot + 31.7).x) - 0.5) * float2(1 / max(SunPlace.w, 0.1), 1) * 0.0045 * min(heat, 1);
   float3 c = tex2D(Picture, t).rgb;
   float4 soft = tex2D(Soft, t);
 

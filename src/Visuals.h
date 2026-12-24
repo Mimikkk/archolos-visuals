@@ -18,14 +18,29 @@ namespace Gothic_II_Addon {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
   float NightNow();
   struct Sun { float x, y, rays, shape; float color[3], air; float way[3], unused; };
   // the lights around the camera: strength, 12 places with range, 12 colors
-  struct Lamps { float light[4], place[12][4], color[12][4]; };
+  struct Lamps {
+    float light[4], place[12][4], color[12][4];
+    // where the flame really is: the game puts its lights in front of torches. The last one: size of the flame, 0 = nothing burns there
+    float source[12][4];
+    // the same lamps, standing where their flames are. sparks: only those with a flame count
+    Lamps AtSource(bool sparks) const {
+      Lamps l = *this;
+      for (int i = 0; i < 12; i++) {
+        for (int j = 0; j < 3; j++) l.place[i][j] = source[i][j];
+        if (!sparks) continue;
+        l.place[i][3] = source[i][3];
+        if (source[i][3] <= 0) l.color[i][3] = 0;
+      }
+      return l;
+    }
+  };
   Lamps LampsNow(zCCamera& camera);
   // camera to world with the place of the camera, color of the sky and seconds, mist / wet ground / distance of a talk / height of the
   // player's feet, strength of the water. The same order as in the shader, from register 33 on
@@ -49,6 +64,8 @@ namespace Gothic_II_Addon {
   void Post_Early(const View& view, const Sun& sun, const Lamps& lamps, const Place& place);
   // the shader draws clouds: the game can leave its own away
   bool Post_HasClouds();
+  // while the drops of the rain are drawn
+  void Post_Rain(bool on);
   // walls, ground and things get a relief while this is on. depth = how deep, in cm. 0 = off
   void Post_Relief(float depth, float gloss, float wet);
   // while a person is drawn: once more, seen from the sun

@@ -152,6 +152,22 @@ void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
   }
 }
 
+float Scene_Green(float x, float z) {
+  static std::unordered_map<unsigned, float> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (!world) return 0;
+  const int cx = (int)floorf(x / kCell), cz = (int)floorf(z / kCell);
+  const auto it = known.find(Key(cx, cz));
+  if (it != known.end()) return it->second;
+  double area = 0;
+  for (int i = cx - 1; i <= cx + 1; i++) for (int j = cz - 1; j <= cz + 1; j++) {
+    const auto cell = g_cells.find(Key(i, j));
+    if (cell != g_cells.end()) for (zCPolygon* p : cell->second) if (fabsf(p->polyPlane.normal[1]) > 0.6f) area += Dense(p->material) * p->GetArea();
+  }
+  return known[Key(cx, cz)] = (float)std::min(area / (kCell * kCell * 2), 1.0);
+}
+
 void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out) {
   out.clear();
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->bspTree.bspRoot) return;

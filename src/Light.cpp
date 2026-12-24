@@ -168,6 +168,15 @@ static void CollectLights(zCBspBase* node, const zTBBox3D& box, std::vector<zCVo
 
 // how far a flame shines, 0 = no flame. Many fires have no light, only a brighter ground around them
 static float FlameRangeByName(zCVob* vob);
+// particles that are neither smoke nor water
+static bool IsMagic(zCVob* vob) {
+  if (!vob->visual || !vob->showVisual || !zDYNAMIC_CAST<zCParticleFX>(vob->visual)) return false;
+  const zSTRING name = vob->visual->GetVisualName();
+  const char* text = name.ToChar();
+  if (!text) return false;
+  for (const char* no : { "SMOKE", "WATER", "MIST", "FOG", "DUST", "STEAM", "RAIN", "FLY", "FLIES", "LEAF", "LEAVES" }) if (strstr(text, no)) return false;
+  return true;
+}
 static float FlameRange(zCVob* vob) {
   if (!vob->visual || !vob->showVisual) return 0;
   // flames are particles. Asking for the name of each stone costs more than everything else here
@@ -237,7 +246,7 @@ Lamps LampsNow(zCCamera& camera) {
   if (!tree.bspRoot) return l;
 
   // flame: there is something that burns or shines. Many lights of the game only make a room brighter and have no source
-  struct Near { float weight; zVEC3 at; float range; Rgb color; zVEC3 where; bool flame; };
+  struct Near { float weight; zVEC3 at; float range; Rgb color; zVEC3 where; bool flame; zVEC3 source; float size, off; };
   static std::vector<Near> list;
   list.clear();
   static std::vector<zCVobLight*> lights;
@@ -253,7 +262,8 @@ Lamps LampsNow(zCCamera& camera) {
     // the lamps of the game are almost pure red. Real flames are golden. Other colors, like those of spells, stay
     Rgb c = { d.lightColor.r * strong, d.lightColor.g * strong, d.lightColor.b * strong };
     if (c.r > c.b * 3) { c.g = std::max(c.g, c.r * 0.50f); c.b = std::max(c.b, c.r * 0.17f); }
-    list.push_back({ 0, light->GetPositionWorld(), std::min(d.range, 1500.0f), c });
+    const zVEC3 p = light->GetPositionWorld();
+    list.push_back({ 0, p, std::min(d.range, 1500.0f), c, p, false, p, 0, 1e9f });
   }
 
   const size_t known = list.size();
@@ -263,8 +273,21 @@ Lamps LampsNow(zCCamera& camera) {
   const float seconds = (GetTickCount64() % 3600000) / 1000.0f;
   for (int i = 0; i < found.GetNum(); i++) {
     const float range = FlameRange(found[i]);
-    if (range <= 0) continue;
     zVEC3 at = found[i]->GetPositionWorld();
+    // the nearest flame, or the particles of a spell, are the source of a light. Smoke is not
+    if (range > 0 || IsMagic(found[i])) {
+      const zVEC3 tip(at[0], at[1] + (range > 700 ? 45 : range > 300 ? 30 : range > 0 ? 8 : 0), at[2]);
+      Near* best = nullptr;
+      // a flame always comes before other particles
+      float off = 200.0f * 200.0f;
+      const float later = range > 0 ? 0.0f : 1e6f;
+      for (size_t k = 0; k < known; k++) {
+        const float x = list[k].at[0] - tip[0], y = list[k].at[1] - tip[1], z = list[k].at[2] - tip[2], d = x * x + y * y + z * z;
+        if (d < off && d + later < list[k].off) { off = d; best = &list[k]; }
+      }
+      if (best) { best->off = off + later; best->source = tip; best->size = range > 0 ? range : 400; }
+    }
+    if (range <= 0) continue;
     // one fire is made of several things, and some have a light of their own
     bool twice = false;
     for (size_t k = 0; k < list.size() && !twice; k++) {
@@ -282,7 +305,7 @@ Lamps LampsNow(zCCamera& camera) {
     const float flicker = 0.86f + 0.08f * sinf(seconds * 9.1f + own) + 0.06f * sinf(seconds * 15.7f + own * 2.3f);
     // the light comes from the flames, not from the ground below
     at[1] += range > 700 ? 45 : 10;
-    list.push_back({ 0, at, range, { 400 * flicker, 215 * flicker, 85 * flicker } });
+    list.push_back({ 0, at, range, { 400 * flicker, 215 * flicker, 85 * flicker }, at, false, at, range, 0 });
   }
 
   for (Near& n : list) {
@@ -305,12 +328,31 @@ Lamps LampsNow(zCCamera& camera) {
     l.light[2] = (float)(i + 1);
     for (int j = 0; j < 3; j++) l.place[i][j] = n.at[j];
     l.place[i][3] = n.range;
+    for (int j = 0; j < 3; j++) l.source[i][j] = m[j][0] * n.source[0] + m[j][1] * n.source[1] + m[j][2] * n.source[2] + m[j][3];
+    l.source[i][3] = n.size;
     // the last ones fade, so that none of them jumps in or out
-    const float fade = 0.0022f * std::clamp((2100 - n.weight) / 700, 0.0f, 1.0f);
+    float fade = 0.0022f * std::clamp((2100 - n.weight) / 700, 0.0f, 1.0f);
+    // every fire flickers in its own way, and its light moves a little, so that the shadows dance
+    if (n.flame && n.color.r > n.color.b * 2) {
+      const float s = (GetTickCount64() % 3600000) / 1000.0f, own = n.where[0] * 0.013f + n.where[2] * 0.017f;
+      fade *= 0.90f + 0.09f * sinf(s * 7.3f + own) * sinf(s * 3.1f + own * 1.7f) + 0.07f * sinf(s * 13.9f + own * 2.9f);
+      l.place[i][0] += 3.5f * sinf(s * 5.7f + own * 1.3f) + 1.5f * sinf(s * 12.1f + own);
+      l.place[i][1] += 2.5f * sinf(s * 6.9f + own * 2.1f);
+      l.place[i][2] += 3.5f * sinf(s * 4.9f + own * 0.7f);
+    }
     l.color[i][0] = n.color.r * fade;
     l.color[i][1] = n.color.g * fade;
     l.color[i][2] = n.color.b * fade;
     l.color[i][3] = g_set.glowAir > 0 || g_set.bounce > 0 ? Visible(n.where, eye) * (n.flame ? 1 : -1) : 0;
+  }
+  // fires that throw shadows come first, so that the shader knows where they are
+  l.light[3] = 0;
+  for (int i = 0; i < (int)l.light[2] && l.light[3] < 3; i++) {
+    if (l.color[i][3] <= 0.02f || l.color[i][0] <= l.color[i][2] * 2 || l.color[i][0] <= 0.05f || l.place[i][3] <= 350) continue;
+    const int to = (int)l.light[3]++;
+    std::swap(l.place[i], l.place[to]);
+    std::swap(l.color[i], l.color[to]);
+    std::swap(l.source[i], l.source[to]);
   }
   static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
   static int calls = 0;
@@ -360,7 +402,8 @@ Place PlaceNow(zCCamera& camera) {
   for (int i = 0; i < 3; i++) r.above[i] = std::clamp(sky->masterState.fogColor[i] / 255, 0.0f, 1.0f);
 
   // a wet ground needs a minute of rain, and four minutes to dry
-  const float rain = std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
+  static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;
+  const float rain = dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
   const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, rain > 0.1f ? 60.0f : 240.0f, passed);
   r.weather[1] = g_set.wet * soaked * open;
 

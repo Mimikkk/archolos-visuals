@@ -19,6 +19,7 @@
 #include <tlhelp32.h>
 #include "Shader.h"
 #include "Shadow.h"
+#include "Scene.h"
 #include "Profile.h"
 #include "Visuals.h"
 
@@ -29,21 +30,23 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr;
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {};
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
+// the shadow map of the sun, for the dust. Belongs to Shadow.cpp
+static IDirect3DTexture9* g_sunMap = nullptr;
 // With MSAA the game keeps its own depth map, and a copy with one sample for each pixel is made whenever the shaders need it
 static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
-enum { VS_SHADOW, VS_GRASS, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -58,7 +61,11 @@ static SetStateFn Hook_SetState = nullptr;
 static bool g_leaveDepth = false;
 static DWORD g_wantedWrite = 0;
 static DWORD GoldenColor(DWORD c);
+// Rain leaves no trace in the depth map. Otherwise the shaders take each drop for a thing that hides the light behind it
+static bool g_rainNow = false;
+static DWORD g_rainWrite = 0;
 static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE state, DWORD value) {
+  if (g_rainNow && device == g_device && state == D3DRS_ZWRITEENABLE) { g_rainWrite = value; value = FALSE; }
   if (g_leaveDepth && state == D3DRS_ZWRITEENABLE) { g_wantedWrite = value; value = TRUE; }
   if (state == D3DRS_AMBIENT && device == g_device && g_set.shader && g_set.lamps > 0) value = GoldenColor(value);
   return Hook_SetState(device, state, value);
@@ -283,11 +290,13 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
   Grass_Drop();
+  Sparks_Drop();
+  g_sunMap = nullptr;
   Profile_Drop();
 }
 
@@ -386,7 +395,7 @@ static DWORD WINAPI CompileAll(void*) {
   }
   return 0;
 }
-void Post_Start() { g_compiler = CreateThread(nullptr, 0, CompileAll, nullptr, 0, nullptr); }
+void Post_Start() { g_compiler = CreateThread(nullptr, 16 << 20, CompileAll, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr); }
 
 static bool Compile() {
   if (g_compiler) { WaitForSingleObject(g_compiler, INFINITE); CloseHandle(g_compiler); g_compiler = nullptr; }
@@ -414,6 +423,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_air, nullptr))) return Fail("air", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
+  for (auto& t : g_fire) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shadows of fires", hr);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
   g_size = d;
@@ -579,6 +589,7 @@ static bool Ready() {
 
 static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
 static Lamps g_waterLamps{};
+static float g_sunNumbers[7][4] = {};
 static float g_inside[4] = {};
 static void BindNoise() {
   g_device->SetTexture(9, g_noise);
@@ -624,8 +635,21 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_inside[1] = g_set.glowAir;
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
   Profile_Mark("shadow maps");
+  // the nearest three fires throw shadows
+  const int fireCount = g_set.fireShadows > 0 ? (int)lamps.light[3] : 0;
+  const float fires[4] = { (float)fireCount, 0, 0, fireCount ? g_set.fireShadows : 0 };
+  g_device->SetPixelShaderConstantF(65, fires, 1);
+  if (g_set.corners > 0 || g_set.bounce > 0 || fireCount) PassTo(HALF, g_copy, g_half);
+  if (fireCount) {
+    PassTo(FIRE, g_half, g_fire[0]);
+    PassTo(CORNERBLUR, g_fire[0], g_fire[1], 1, 0);
+    PassTo(CORNERBLUR, g_fire[1], g_fire[0], 0, 1);
+    g_device->SetTexture(11, g_fire[0]);
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(11, a, D3DTADDRESS_CLAMP);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(11, a, D3DTEXF_LINEAR);
+  }
+  Profile_Mark("fire shadows");
   if (g_set.corners > 0 || g_set.bounce > 0) {
-  PassTo(HALF, g_copy, g_half);
   PassTo(CORNER, g_half, g_corner[0]);
   Profile_Mark("corner");
   PassTo(CORNERBLUR, g_corner[0], g_corner[1], 1, 0);
@@ -645,7 +669,10 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
   Profile_Mark("early");
-  for (int i = 6; i < 9; i++) g_device->SetTexture(i, nullptr);
+  for (int i : { 6, 7, 8, 11 }) g_device->SetTexture(i, nullptr);
+  // for the dust in the sun
+  memcpy(g_sunNumbers, numbers, sizeof(numbers));
+  g_sunMap = numbers[6][0] > 0 ? maps.nearMap : nullptr;
   // grass last: it takes the finished color of the ground
   if (g_set.grass > 0 && place.rain[3] > 0.02f && !Post_ShowShade() && Grass_Near(g_device, place)) {
     PassTo(GROUND, g_copy, g_ground);
@@ -744,8 +771,12 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   }
   Profile_Mark("glow, rays");
   // the air around lamps. Without a texture there it would be black, which means nothing
-  if (s.deep && g_inside[1] > 0 && g_waterLamps.light[2] > 0 && g_noise) {
-    g_device->SetPixelShaderConstantF(8, g_waterLamps.light, 25);
+  g_inside[2] = 0;
+  if (s.deep && (g_inside[1] > 0 || g_set.haze > 0) && g_waterLamps.light[2] > 0 && g_noise) {
+    g_inside[2] = g_set.haze;
+    // the air glows around the flame, not around the light of the game
+    const Lamps flames = g_waterLamps.AtSource(false);
+    g_device->SetPixelShaderConstantF(8, flames.light, 25);
     g_device->SetPixelShaderConstantF(64, g_inside, 1);
     BindNoise();
     PassTo(AIR, picture, g_air);
@@ -756,9 +787,36 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   else g_device->SetTexture(10, nullptr);
   Profile_Mark("air");
   g_device->SetTexture(1, g_small[0]);
+  g_device->SetPixelShaderConstantF(64, g_inside, 1);
   s.Finish(FINAL, picture);
   g_device->SetTexture(10, nullptr);
   Profile_Mark("final");
+  if (s.deep) {
+    const float night = 1 - std::clamp((std::max({ place.above[0], place.above[1], place.above[2] }) - 0.14f) / 0.20f, 0.0f, 1.0f);
+    const float strength[3] = { g_set.sparks, g_set.dust, g_set.fireflies * night * place.rain[3] * (1 - place.clouds[1]) * Scene_Green(place.world[0][3], place.world[2][3]) };
+    g_device->SetPixelShaderConstantF(41, g_sunNumbers[0], 7);
+    g_device->SetTexture(6, g_sunMap);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(6, a, D3DTEXF_POINT);
+    D3DSURFACE_DESC d{};
+    s.target->GetDesc(&d);
+    Sparks_Draw(g_device, g_moreVs[VS_SPARK], g_ps[SPARK], eye, place, g_waterLamps, strength, d.Height);
+    g_device->SetTexture(6, nullptr);
+  }
+  Profile_Mark("sparks");
+}
+
+void Post_Rain(bool on) {
+  if (!g_device || !Hook_SetState || on == g_rainNow) return;
+  if (on) {
+    g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_rainWrite);
+    static bool told = false;
+    if (!told) { told = true; Log("rain: writes depth %lu", g_rainWrite); }
+    Hook_SetState(g_device, D3DRS_ZWRITEENABLE, FALSE);
+    g_rainNow = true;
+  } else {
+    g_rainNow = false;
+    Hook_SetState(g_device, D3DRS_ZWRITEENABLE, g_rainWrite);
+  }
 }
 
 bool Post_ShowShade() { static const bool show = GetEnvironmentVariableA("ZVISUALS_SHADE", nullptr, 0) > 0; return show; }
