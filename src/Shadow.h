@@ -1,0 +1,18 @@
+#pragma once
+#include <d3d9.h>
+#include "Visuals.h"
+
+namespace Gothic_II_Addon {
+  struct ShadowMaps {
+    // world -> map: x and y from -1 to 1, z = depth
+    float near_[3][4], far_[3][4];
+    IDirect3DTexture9* nearMap, * farMap, * people;
+  };
+  // draws what has changed. Inside of a session. false = no shadows
+  bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const Place& place, const float sun[3], ShadowMaps& out);
+  // once more what has just been drawn, a part of a person, seen from the sun
+  bool Shadow_PersonBegin(IDirect3DDevice9* device, const Place& place);
+  void Shadow_PersonEnd(IDirect3DDevice9* device);
+  void Shadow_ClearPeople(IDirect3DDevice9* device);
+  void Shadow_Drop();
+}

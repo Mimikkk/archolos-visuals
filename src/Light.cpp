@@ -84,6 +84,19 @@ void __fastcall Interpolate_h(zCSkyControler_Outdoor* sky, void* edx) {
 }
 
 // ================================================================ where the sun is, as in zCSkyControler_Outdoor::RenderPlanets (0x005E7830)
+// From the world to what the camera sees. While it draws the sky, the game moves its camera to the middle of the world, so its own matrix
+// is wrong at the very moment when the shader needs it. The thing that carries the camera stays where it is
+static zMAT4 Seen(zCCamera& camera) {
+  if (!camera.connectedVob) return camera.camMatrix;
+  const zMAT4& t = camera.connectedVob->trafoObjToWorld;
+  zMAT4 m = camera.camMatrix;
+  for (int j = 0; j < 3; j++) {
+    for (int k = 0; k < 3; k++) m[j][k] = t[k][j];
+    m[j][3] = -(t[0][j] * t[0][3] + t[1][j] * t[1][3] + t[2][j] * t[2][3]);
+  }
+  return m;
+}
+
 float g_sunWay[3] = {};
 // 1 = the sun is up, less for the moon
 static float g_sunLight = 0;
@@ -111,7 +124,7 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     best = strong;
     g_sunLight = up * (i == 0 ? 1.0f : 0.13f);
     for (int j = 0; j < 3; j++) g_sunWay[j] = at[j];
-    const zMAT4& m = camera.camMatrix;
+    const zMAT4 m = Seen(camera);
     for (int j = 0; j < 3; j++) s.way[j] = m[j][0] * at[0] + m[j][1] * at[1] + m[j][2] * at[2];
     // low = red gold, high = almost white, the moon = pale blue
     const float high = std::clamp(at[1] / 0.55f, 0.0f, 1.0f);
@@ -170,7 +183,7 @@ Lamps LampsNow(zCCamera& camera) {
   l.light[0] = g_set.lamps;
   l.light[1] = g_set.bounce;
   if (g_set.lamps <= 0 || !ogame || !ogame->GetGameWorld()) return l;
-  const zMAT4& m = camera.camMatrix;
+  const zMAT4 m = Seen(camera);
   // the place of the camera: the matrix turns and moves the world in front of it
   zVEC3 eye;
   for (int j = 0; j < 3; j++) eye[j] = -(m[0][j] * m[0][3] + m[1][j] * m[1][3] + m[2][j] * m[2][3]);
@@ -272,7 +285,7 @@ Place PlaceNow(zCCamera& camera) {
   before = time;
 
   Place r{};
-  const zMAT4& m = camera.camMatrix;
+  const zMAT4 m = Seen(camera);
   for (int k = 0; k < 3; k++) {
     for (int j = 0; j < 3; j++) r.world[k][j] = m[j][k];
     r.world[k][3] = -(m[0][k] * m[0][3] + m[1][k] * m[1][3] + m[2][k] * m[2][3]);

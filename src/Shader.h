@@ -35,6 +35,13 @@ float4 Sea : register(c38);
 float4 Clouds : register(c39);
 // lightning, shadows of the clouds, rings of raindrops, 1 = outdoors
 float4 Rain : register(c40);
+// from the world to the shadow maps: detailed and wide. x: strength
+float4 ShadowNear[3] : register(c41);
+float4 ShadowFar[3] : register(c44);
+float4 ShadowSet : register(c47);
+sampler NearMap : register(s6);
+sampler FarMap : register(s7);
+sampler PeopleMap : register(s8);
 // distances before water was drawn, and the picture of that moment
 sampler Ground : register(s4);
 sampler Before : register(s5);
@@ -342,6 +349,60 @@ float CloudShade(float3 w) {
   return smoothstep(0, 0.16, Puffs(p, 0.16) - cover - 0.03);
 }
 
+// the world seen from the sun. Vertex shader: place of the thing, then the map
+float4 ThingPlace[3] : register(c50);
+float4 ToMap[3] : register(c54);
+void VS_Shadow(float4 p : POSITION, float3 u : TEXCOORD0, out float4 o : POSITION, out float3 t : TEXCOORD0) {
+  float4 w = float4(dot(ThingPlace[0], p), dot(ThingPlace[1], p), dot(ThingPlace[2], p), 1);
+  o = float4(dot(ToMap[0], w), dot(ToMap[1], w), dot(ToMap[2], w), 1);
+  t = u;
+}
+float4 PS_Shadow(float3 t : TEXCOORD0) : COLOR {
+  // leaves let light through. Where exactly their texture has holes is not known, but nobody can tell from a shadow
+  if (t.z > 0.5) clip(Noise(t.xy * 23) * 0.6 + Noise(t.xy * 57) * 0.4 - 0.47);
+  return 0;
+}
+
+// 1 = in the sun
+float Lit(float3 w, float3 n, float2 pixel) {
+  float turn = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715)))) * 6.2831853;
+  float4 a = float4(w + n * 2.5, 1);
+  float3 m = float3(dot(ShadowNear[0], a), dot(ShadowNear[1], a), dot(ShadowNear[2], a));
+  float rim = max(abs(m.x), abs(m.y)), use = 1 - smoothstep(0.82, 0.97, rim), near = 0, wide = 0;
+  if (use > 0) {
+    float2 t = float2(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5) + 0.5 / 2048;
+    // how far away is what throws the shadow? The farther, the softer
+    float gap = 0, count = 0.001;
+    for (int k = 0; k < 6; k++) {
+      float s, c;
+      sincos(turn + k * 2.3999632, s, c);
+      float d = m.z - tex2Dlod(NearMap, float4(t + float2(c, s) * sqrt((k + 0.5) / 6) * 0.008, 0, 0)).r;
+      gap += max(d, 0);
+      count += step(0.0002, d);
+    }
+    float soft = clamp(gap / count * 32000 * 0.00002, 0.0009, 0.009);
+    for (int i = 0; i < 14; i++) {
+      float s, c;
+      sincos(turn + i * 2.3999632, s, c);
+      float2 q = t + float2(c, s) * sqrt((i + 0.5) / 14) * soft;
+      near += step(m.z - 0.00016, tex2Dlod(NearMap, float4(q, 0, 0)).r) * step(m.z - 0.00022, tex2Dlod(PeopleMap, float4(q, 0, 0)).r);
+    }
+    near /= 14;
+  }
+  if (use < 1) {
+    float4 b = float4(w + n * 9, 1);
+    float3 f = float3(dot(ShadowFar[0], b), dot(ShadowFar[1], b), dot(ShadowFar[2], b));
+    float2 t = float2(f.x * 0.5 + 0.5, 0.5 - f.y * 0.5) + 0.5 / 2048;
+    for (int i = 0; i < 9; i++) {
+      float s, c;
+      sincos(turn + i * 2.3999632, s, c);
+      wide += step(f.z - 0.0007, tex2Dlod(FarMap, float4(t + float2(c, s) * sqrt((i + 0.5) / 9) * 0.0016, 0, 0)).r);
+    }
+    wide = lerp(wide / 9, 1, smoothstep(0.85, 0.98, max(abs(f.x), abs(f.y))));
+  }
+  return lerp(wide, near, use);
+}
+
 // before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
 float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
@@ -374,7 +435,18 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // the color of the thing itself is not known. A brightened picture is near enough
     float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
     c *= shade;
-    if (Rain.y > 0) c *= lerp(1, float3(0.60, 0.64, 0.72), CloudShade(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w)) * Rain.y * Clear(z));
+    float cloudy = Rain.y > 0 ? CloudShade(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w)) * Rain.y : 0;
+    c *= lerp(1, float3(0.60, 0.64, 0.72), cloudy * Clear(z));
+    if (ShadowSet.x > 0) {
+      float3 n = ToWorld(Surface(t, Pixel.xy, z, p));
+      float sun = Lit(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), n, t / Pixel.xy);
+      // what is turned away from the sun gets none anyway
+      float facing = dot(n, normalize(ToWorld(SunWay.xyz)));
+      sun = min(sun, smoothstep(-0.10, 0.25, facing) * 0.6 + 0.4);
+      c *= lerp(1, float3(0.46, 0.50, 0.60), (1 - sun) * saturate(ShadowSet.x) * (1 - 0.7 * cloudy) * Clear(z));
+      // and what is in the sun gets a little more of it, so that the picture does not get darker as a whole
+      c *= 1 + 0.16 * sun * saturate(facing) * saturate(ShadowSet.x) * SunColor.rgb * (1 - cloudy) * Clear(z);
+    }
     // lightning
     c *= 1 + Rain.x * Rain.w * 1.6 * Clear(z);
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
@@ -628,7 +700,9 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
   float most = max(c.r, max(c.g, c.b)), grey = saturate(1 - (most - min(c.r, min(c.g, c.b))) / max(most, 0.05) * 3.2);
   float gloss = Relief.z * (0.04 + 0.60 * grey * saturate(most * 2.4 - 0.45) * saturate(r.r * 1.6 - 0.3)) + Relief.w * 0.45;
   float shine = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp * 1.5;
-  c.rgb *= light.rgb * clamp(1 + change, 0.45, 1.7) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.55);
+  // pictures of ground are often pale and flat. What lies deeper gets darker, what is high a little brighter
+  c.rgb *= 1 + (r.r - 0.60) * 0.75 * part * saturate(Relief.x * 0.6);
+  c.rgb *= light.rgb * clamp(1 + change * 1.25, 0.40, 1.55) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.55);
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r);
   c.a *= light.a;
   return c;
@@ -700,6 +774,14 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   c = lerp(c, c * c * (3 - 2 * c), 0.24 * day * Amount.w);
   float tone = dot(saturate(c), kLight);
   c *= lerp(float3(0.975, 0.995, 1.035), float3(1.030, 1.005, 0.955), smoothstep(0.15, 0.75, tone)) * 0.9 * Amount.w * day + (1 - 0.9 * Amount.w * day);
+
+  // what is very bright keeps its drawing: above this it gets brighter more and more slowly, and pale things get back some color
+  float top = max(c.r, max(c.g, c.b));
+  if (top > 0.52 && !Sky(Raw(t))) {
+    float held = 0.52 + (top - 0.52) / (1 + (top - 0.52) * 1.9);
+    c *= held / top;
+    c = lerp(dot(c, kLight), c, 1 + 0.22 * saturate((top - 0.52) * 2.5));
+  }
 
   // glow around light, brighter without burning out
   float3 glow = soft.rgb * soft.a * 0.38 * More.x;

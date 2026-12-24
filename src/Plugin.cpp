@@ -76,9 +76,10 @@ static void ReadSettings() {
   g_wanted.clouds = percent("Clouds");
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  g_wanted.sunShadows = percent("SunShadows");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -133,6 +134,8 @@ void __fastcall Render_h(void* self, void* edx) {
 static zCCamera* g_camera = nullptr;
 static bool g_early = false;
 static float g_wetNow = 0;
+static Place g_place{};
+static bool g_personShadows = false;
 static View Eye() {
   float x = 90, y = 60;
   g_camera->GetFOV(x, y);
@@ -150,6 +153,8 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     const Lamps lamps = LampsNow(camera);
     const Place place = PlaceNow(camera);
     g_wetNow = place.weather[1];
+    g_place = place;
+    g_personShadows = g_set.sunShadows > 0 && place.clouds[3] * place.rain[3] > 0.05f;
     const float light[4] = { sun.way[0], sun.way[1], sun.way[2], place.clouds[3] * SunOpen() * (1 - 0.7f * place.clouds[1]) };
     float lamp[4] = { 0, 0, 0, 1 };
     if (lamps.color[0][0] + lamps.color[0][1] + lamps.color[0][2] > 0) memcpy(lamp, lamps.place[0], 16);
@@ -299,6 +304,13 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   if (relief) Post_Relief(0, 0, 0);
 }
 
+// the round spot below people and things: not together with real shadows
+void __fastcall GroundShadow_h(zCVob*, zTRenderContext&);
+static auto Hook_GroundShadow = Union::CreateHook((void*)0x00600CD0, &GroundShadow_h, Union::HookType::Hook_Detours);
+void __fastcall GroundShadow_h(zCVob* vob, zTRenderContext& context) {
+  if (!(g_camera && g_personShadows && context.distVobToCam < 2600)) Hook_GroundShadow(vob, context);
+}
+
 static int DrawVob(zCVob* vob, zTRenderContext& context) {
   float depth = 0;
   // things that stand around get depth. People only get gloss and the folds of their clothes, and items nothing
@@ -307,7 +319,11 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     else if (zDYNAMIC_CAST<zCModel>(vob->visual)) depth = 0.35f;
   }
   if (depth > 0) Post_Relief(depth * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
+  // people within the reach of the detailed shadows
+  const bool person = depth > 0 && depth < 1 && g_personShadows && context.distVobToCam < 2600;
+  if (person) Post_Person(true, &g_place);
   const int result = Hook_VobRender(vob, context);
+  if (person) Post_Person(false, nullptr);
   if (depth > 0) Post_Relief(0, 0, 0);
   return result;
 }

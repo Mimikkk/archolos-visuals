@@ -18,7 +18,7 @@ namespace Gothic_II_Addon {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
@@ -51,6 +51,8 @@ namespace Gothic_II_Addon {
   bool Post_HasClouds();
   // walls, ground and things get a relief while this is on. depth = how deep, in cm. 0 = off
   void Post_Relief(float depth, float gloss, float wet);
+  // while a person is drawn: once more, seen from the sun
+  void Post_Person(bool on, const Place* place);
   // the light for it, seen from the camera: direction to the sun with its strength, place of the nearest lamp with its range
   void Post_ReliefLight(const float sun[4], const float lamp[4]);
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual

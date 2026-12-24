@@ -18,6 +18,7 @@
 #include <vector>
 #include <tlhelp32.h>
 #include "Shader.h"
+#include "Shadow.h"
 #include "Visuals.h"
 
 namespace Gothic_II_Addon {
@@ -33,8 +34,12 @@ static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADERS };
+// the others besides VS
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow" };
+enum { VS_SHADOW, MORE_VS };
+static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -116,16 +121,20 @@ static bool ReliefOn() {
   return on;
 }
 static void ReliefOff() { g_device->SetPixelShader(nullptr); g_device->SetTexture(1, nullptr); }
+static const Place* g_person = nullptr;
+void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_broken && g_device && g_vs ? place : nullptr; }
 static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   const HRESULT hr = Hook_Draw(device, type, start, count);
   if (on) ReliefOff();
+  if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_Draw(device, type, start, count); Shadow_PersonEnd(device); }
   return hr;
 }
 static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
   const HRESULT hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
   if (on) ReliefOff();
+  if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); }
   return hr;
 }
 void Post_ReliefLight(const float sun[4], const float lamp[4]) { memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
@@ -172,6 +181,7 @@ static void DropTextures() {
   for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds }) Drop(*t);
   g_size = {};
   DropHeights();
+  Shadow_Drop();
 }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
@@ -182,7 +192,7 @@ static ResetFn Hook_Reset = nullptr;
 static ResetExFn Hook_ResetEx = nullptr;
 
 static HRESULT WINAPI BeginScene_h(IDirect3DDevice9* device) {
-  if (g_device != device) { DropTextures(); Drop(g_vs); Drop(g_layout); for (auto& p : g_ps) Drop(p); g_device = device; }
+  if (g_device != device) { DropTextures(); Drop(g_vs); for (auto& v : g_moreVs) Drop(v); Drop(g_layout); for (auto& p : g_ps) Drop(p); g_device = device; }
   return Hook_BeginScene(device);
 }
 // textures in video memory have to be gone before the device can change its size
@@ -247,17 +257,18 @@ std::string ShaderSource() {
 
 // Compiling takes two seconds. A thread does it while the game starts, so that nothing stands still later
 struct Code { ID3DBlob* blob = nullptr; HRESULT hr = E_FAIL; std::string errors; };
-static Code g_code[SHADERS + 1];
+static const int kAll = SHADERS + 1 + MORE_VS;
+static Code g_code[kAll];
 static HANDLE g_compiler = nullptr;
 static DWORD WINAPI CompileAll(void*) {
   HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
   auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
   const std::string source = ShaderSource();
-  for (int i = 0; i <= SHADERS; i++) {
+  for (int i = 0; i < kAll; i++) {
     Code& c = g_code[i];
     if (!compile) { c.errors = "d3dcompiler_47.dll is missing"; continue; }
     ID3DBlob* errors = nullptr;
-    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : "VS", i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
+    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(errors);
   }
@@ -267,12 +278,12 @@ void Post_Start() { g_compiler = CreateThread(nullptr, 0, CompileAll, nullptr, 0
 
 static bool Compile() {
   if (g_compiler) { WaitForSingleObject(g_compiler, INFINITE); CloseHandle(g_compiler); g_compiler = nullptr; }
-  for (int i = 0; i <= SHADERS; i++) {
+  for (int i = 0; i < kAll; i++) {
     Code& c = g_code[i];
     HRESULT hr = c.hr;
-    if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : "VS", c.errors.c_str());
+    if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], c.errors.c_str());
     else if (i < SHADERS) hr = g_device->CreatePixelShader((const DWORD*)c.blob->GetBufferPointer(), &g_ps[i]);
-    else hr = g_device->CreateVertexShader((const DWORD*)c.blob->GetBufferPointer(), &g_vs);
+    else hr = g_device->CreateVertexShader((const DWORD*)c.blob->GetBufferPointer(), i == SHADERS ? &g_vs : &g_moreVs[i - SHADERS - 1]);
     if (FAILED(hr)) return Fail("compile", hr);
   }
   const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 16, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
@@ -437,10 +448,30 @@ static bool Ready() {
 }
 
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0)) return;
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
   MakeHeights();
+  // shadows of the sun. A very low one is taken a little higher, or they would be endless
+  float numbers[7][4] = {};
+  const float way[3] = { g_sunWay[0], std::max(g_sunWay[1], 0.13f), g_sunWay[2] }, l = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), high[3] = { way[0] / l, way[1] / l, way[2] / l };
+  const float strong = place.rain[3] * std::min(place.clouds[3], 1.0f) * (1 - 0.9f * place.clouds[1]) * std::clamp((g_sunWay[1] - 0.02f) / 0.12f, 0.0f, 1.0f) * g_set.sunShadows;
+  ShadowMaps maps{};
+  if (strong > 0.01f && Shadow_Draw(g_device, g_moreVs[VS_SHADOW], g_ps[SHADOW], place, high, maps)) {
+    memcpy(numbers[0], maps.near_, 48);
+    memcpy(numbers[3], maps.far_, 48);
+    numbers[6][0] = std::min(strong, 1.3f);
+    int slot = 6;
+    for (auto* map : { maps.nearMap, maps.farMap, maps.people }) {
+      g_device->SetTexture(slot, map);
+      for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(slot, s, D3DTADDRESS_CLAMP);
+      for (auto s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(slot, s, D3DTEXF_POINT);
+      g_device->SetSamplerState(slot++, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    }
+    g_device->SetVertexDeclaration(g_layout);
+    g_device->SetVertexShader(g_vs);
+  }
+  g_device->SetPixelShaderConstantF(41, numbers[0], 7);
   g_device->SetTexture(2, g_depth);
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
   PassTo(CORNER, g_copy, g_corner[0]);
@@ -455,6 +486,8 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   if (place.clouds[0] > 0) { PassTo(CLOUD, g_copy, g_clouds); g_device->SetTexture(1, g_clouds); }
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
+  for (int i = 6; i < 9; i++) g_device->SetTexture(i, nullptr);
+  if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
