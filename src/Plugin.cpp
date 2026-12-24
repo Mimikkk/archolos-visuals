@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.6.1"
+#define ZV_VERSION "0.6.2"
 
 namespace Gothic_II_Addon {
 

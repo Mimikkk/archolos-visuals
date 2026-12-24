@@ -42,8 +42,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
 enum { VS_SHADOW, VS_GRASS, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -72,11 +72,6 @@ static unsigned g_picture = 0;
 // DXVK takes a new pixel shader together with the fixed way for the vertices. Real Direct3D 9 does not
 static bool g_fastRelief = false;
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
-static DWORD g_oldNormal = 0, g_oldNormalTransform = 0, g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
-// The game reads its textures in the simplest way, and ground that is seen at a flat angle turns into streaks
-static const D3DSAMPLERSTATETYPE kSharp[3] = { D3DSAMP_MINFILTER, D3DSAMP_MAXANISOTROPY, D3DSAMP_MIPMAPLODBIAS };
-static DWORD g_oldSharp[3] = {};
-static const D3DSAMPLERSTATETYPE kSampler[5] = { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER };
 
 static void DropHeights() {
   for (auto& h : g_heights) Drop(h.second.texture);
@@ -90,24 +85,85 @@ typedef HRESULT(WINAPI* DrawIndexedFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT,
 static DrawFn Hook_Draw = nullptr;
 static DrawIndexedFn Hook_DrawIndexed = nullptr;
 
+// What the relief needs differs with the way in which a wall is drawn, and what is drawn without relief needs none of it.
+// 0 = as the game wants it, 3 = only sharper, 1 = one texture, 2 = a texture and a light map: walls of caves and houses
+struct Change { bool sampler; DWORD slot, state, before; };
+static std::vector<Change> g_changes;
+static int g_kind = 0;
+static void Kind(int kind);
+// If the game changes such a setting itself, ours go away first. Or its new value would be replaced by an old one later
+typedef HRESULT(WINAPI* SetStageFn)(IDirect3DDevice9*, DWORD, D3DTEXTURESTAGESTATETYPE, DWORD);
+typedef HRESULT(WINAPI* SetSamplerFn)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
+static SetStageFn Hook_SetStage = nullptr;
+static SetSamplerFn Hook_SetSampler = nullptr;
+static bool g_ownChange = false;
+static HRESULT WINAPI SetStage_h(IDirect3DDevice9* device, DWORD slot, D3DTEXTURESTAGESTATETYPE state, DWORD value) {
+  if (g_kind && !g_ownChange && device == g_device) Kind(0);
+  return Hook_SetStage(device, slot, state, value);
+}
+static HRESULT WINAPI SetSampler_h(IDirect3DDevice9* device, DWORD slot, D3DSAMPLERSTATETYPE state, DWORD value) {
+  if (g_kind && !g_ownChange && device == g_device) Kind(0);
+  return Hook_SetSampler(device, slot, state, value);
+}
+static void Set(bool sampler, DWORD slot, DWORD state, DWORD value) {
+  Change c{ sampler, slot, state, 0 };
+  if (sampler) { g_device->GetSamplerState(slot, (D3DSAMPLERSTATETYPE)state, &c.before); if (c.before != value) g_device->SetSamplerState(slot, (D3DSAMPLERSTATETYPE)state, value); }
+  else { g_device->GetTextureStageState(slot, (D3DTEXTURESTAGESTATETYPE)state, &c.before); if (c.before != value) g_device->SetTextureStageState(slot, (D3DTEXTURESTAGESTATETYPE)state, value); }
+  if (c.before != value) g_changes.push_back(c);
+}
+static void Kind(int kind) {
+  if (kind == g_kind) return;
+  struct Own { Own() { g_ownChange = true; } ~Own() { g_ownChange = false; } } own;
+  for (auto c = g_changes.rbegin(); c != g_changes.rend(); ++c) {
+    if (c->sampler) g_device->SetSamplerState(c->slot, (D3DSAMPLERSTATETYPE)c->state, c->before);
+    else g_device->SetTextureStageState(c->slot, (D3DTEXTURESTAGESTATETYPE)c->state, c->before);
+  }
+  g_changes.clear();
+  g_kind = kind;
+  if (!kind) return;
+  // the game reads its textures in the simplest way, and ground that is seen at a flat angle turns into streaks
+  const float closer = -0.35f;
+  Set(true, 0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
+  Set(true, 0, D3DSAMP_MAXANISOTROPY, 16);
+  Set(true, 0, D3DSAMP_MIPMAPLODBIAS, *(const DWORD*)&closer);
+  if (kind == 3) return;
+  // the place seen from the camera and the normal come as coordinates of textures that are not there
+  const DWORD place = kind;
+  Set(false, place, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION | place);
+  Set(false, place, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+  if (kind == 1) {
+    Set(false, 2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL | 2);
+    Set(false, 2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+  }
+  for (DWORD s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) { Set(true, 0, s, D3DTADDRESS_WRAP); Set(true, 1, s, D3DTADDRESS_WRAP); if (kind == 2) Set(true, 2, s, D3DTADDRESS_CLAMP); }
+  for (DWORD s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) { Set(true, 1, s, D3DTEXF_LINEAR); if (kind == 2) Set(true, 2, s, s == D3DSAMP_MIPFILTER ? D3DTEXF_NONE : D3DTEXF_LINEAR); }
+  Set(true, 1, D3DSAMP_MIPMAPLODBIAS, 0);
+}
+
 // true: the shader is set, and the drawing has to be followed by ReliefOff
+static IDirect3DBaseTexture9* g_put[3] = {};
+static int g_putCount = 0;
 static bool ReliefOn() {
-  DWORD blend = 0, test = 0, op = 0, next = 0, fvf = 0;
+  DWORD blend = 0, test = 0, op = 0, next = 0, last = 0, fvf = 0;
   g_device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
   g_device->GetRenderState(D3DRS_ALPHATESTENABLE, &test);
   g_device->GetTextureStageState(0, D3DTSS_COLOROP, &op);
   g_device->GetTextureStageState(1, D3DTSS_COLOROP, &next);
+  g_device->GetTextureStageState(2, D3DTSS_COLOROP, &last);
   g_device->GetFVF(&fvf);
-  // only what is drawn in the simple way: solid, picture x light
-  if (blend || test || op != D3DTOP_MODULATE || next != D3DTOP_DISABLE || (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ) return false;
+  // solid, and one of two ways: picture x light, or (light map + light) x picture
+  int kind = 0;
+  if (!blend && !test && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ) {
+    if (op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) kind = 1;
+    else if (g_fastRelief && op == D3DTOP_ADD && next == D3DTOP_MODULATE && last == D3DTOP_DISABLE && (fvf & D3DFVF_TEXCOUNT_MASK) == D3DFVF_TEX2) kind = 2;
+  }
   IDirect3DPixelShader9* shader = nullptr;
-  g_device->GetPixelShader(&shader);
-  if (shader) { shader->Release(); return false; }
+  if (kind) g_device->GetPixelShader(&shader);
+  if (shader) { shader->Release(); kind = 0; }
   IDirect3DBaseTexture9* base = nullptr;
-  g_device->GetTexture(0, &base);
-  if (!base) return false;
+  if (kind) g_device->GetTexture(kind - 1, &base);
   bool on = false;
-  if (base->GetType() == D3DRTYPE_TEXTURE) {
+  if (base && base->GetType() == D3DRTYPE_TEXTURE) {
     auto* texture = (IDirect3DTexture9*)base;
     D3DSURFACE_DESC d{};
     texture->GetLevelDesc(0, &d);
@@ -121,17 +177,26 @@ static bool ReliefOn() {
     }
     else {
       on = true;
+      Kind(kind);
+      g_putCount = kind + 1;
+      for (int i = 0; i < g_putCount; i++) g_device->GetTexture(i, &g_put[i]);
+      if (kind == 2) { g_device->SetTexture(2, g_put[0]); g_device->SetTexture(0, texture); }
       g_device->SetTexture(1, h.texture);
-      g_device->SetPixelShader(g_ps[g_fastRelief ? RELIEFFAST : RELIEF]);
+      g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? RELIEFFAST : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
       if (g_fastRelief) g_device->SetPixelShaderConstantF(62, size, 1);
     }
     h.seen = g_picture;
   }
-  base->Release();
+  if (base) base->Release();
+  if (!on) Kind(3);
   return on;
 }
-static void ReliefOff() { g_device->SetPixelShader(nullptr); g_device->SetTexture(1, nullptr); }
+static void ReliefOff() {
+  g_device->SetPixelShader(nullptr);
+  for (int i = 0; i < g_putCount; i++) { g_device->SetTexture(i, g_put[i]); if (g_put[i]) g_put[i]->Release(); g_put[i] = nullptr; }
+  g_putCount = 0;
+}
 static const Place* g_person = nullptr;
 
 void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_broken && g_device && g_vs ? place : nullptr; }
@@ -170,30 +235,7 @@ void Post_Relief(float depth, float gloss, float wet) {
     const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end, way ? 1.0f : 0.0f, 0 };
     g_device->SetPixelShaderConstantF(60, numbers, 2);
   }
-  if (on == was) return;
-  if (on) {
-    g_device->GetTextureStageState(1, D3DTSS_TEXCOORDINDEX, &g_oldIndex);
-    g_device->GetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, &g_oldTransform);
-    g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION | 1);
-    g_device->GetTextureStageState(2, D3DTSS_TEXCOORDINDEX, &g_oldNormal);
-    g_device->GetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, &g_oldNormalTransform);
-    g_device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL | 2);
-    g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
-    g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
-    const float closer = -0.35f;
-    const DWORD sharp[3] = { D3DTEXF_ANISOTROPIC, 16, *(const DWORD*)&closer };
-    for (int i = 0; i < 3; i++) { g_device->GetSamplerState(0, kSharp[i], &g_oldSharp[i]); g_device->SetSamplerState(0, kSharp[i], sharp[i]); }
-    const DWORD wanted[5] = { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR };
-    for (int i = 0; i < 5; i++) { g_device->GetSamplerState(1, kSampler[i], &g_oldSampler[i]); g_device->SetSamplerState(1, kSampler[i], wanted[i]); }
-  }
-  else {
-    g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, g_oldIndex);
-    g_device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, g_oldNormal);
-    g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldNormalTransform);
-    g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldTransform);
-    for (int i = 0; i < 5; i++) g_device->SetSamplerState(1, kSampler[i], g_oldSampler[i]);
-    for (int i = 0; i < 3; i++) g_device->SetSamplerState(0, kSharp[i], g_oldSharp[i]);
-  }
+  if (!on && was) Kind(0);
 }
 
 static void DropTextures() {
@@ -260,6 +302,8 @@ static void FindDevice() {
     Hook_SetDepth = hook(f[39], &SetDepth_h);
     Hook_SetState = hook(f[57], &SetState_h);
     Hook_Draw = hook(f[81], &Draw_h);
+    Hook_SetStage = hook(f[67], &SetStage_h);
+    Hook_SetSampler = hook(f[69], &SetSampler_h);
     Hook_DrawIndexed = hook(f[82], &DrawIndexed_h);
     IDirect3DDevice9Ex* ex = nullptr;
     if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }

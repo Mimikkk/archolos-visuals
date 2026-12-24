@@ -952,6 +952,15 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
   return c;
 }
 
+// Walls of caves and houses have a map with their light. Its coordinates come first, and the light that moves is added to it
+sampler LightMap : register(s2);
+float4 PS_ReliefLit(float4 light : COLOR0, float2 lit : TEXCOORD0, float2 uv : TEXCOORD1, float3 p : TEXCOORD2) : COLOR {
+  float4 all = float4(saturate(tex2D(LightMap, lit).rgb + light.rgb), 1);
+  float4 c = ReliefColor(all, uv, p, 0, true);
+  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  return float4(c.rgb, 1);
+}
+
 float4 PS_Shade(float2 t : TEXCOORD0) : COLOR { return float4(tex2D(Picture, t).aaa * 0.7 + tex2D(Picture, t).rgb, 1); }
 
 // Rays: the bright sky near the sun, with holes where something stands in front of it ...
