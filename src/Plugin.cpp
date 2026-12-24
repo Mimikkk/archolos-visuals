@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.8.1"
+#define ZV_VERSION "0.8.2"
 
 namespace Gothic_II_Addon {
 
@@ -380,10 +380,11 @@ void __fastcall Rain_h(void* rain, void* edx, void* context, zCOLOR color) {
 // ================================================================ the clouds of the game
 // The sky has layers with a texture each: stars, clouds. The shader draws better clouds, so those of the game stay away
 // The stars of the night have clouds painted into them, so they go as well: the shader has stars of its own
+zCSkyControler_Outdoor* Sky();
 static bool IsCloud(zCSkyState*) {
   if (!Post_HasClouds()) return false;
   // places that the story wants to be dark keep their sky
-  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  auto* sky = Sky();
   return sky && !sky->m_bDarkSky;
 }
 void __fastcall SkyPoly_h(zCSkyLayer*, void*, zCSkyState*);

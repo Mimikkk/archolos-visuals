@@ -99,12 +99,23 @@ static zMAT4 Seen(zCCamera& camera) {
   return m;
 }
 
+// The sky of the world of the game. Not zCSkyControler::s_activeSkyControler: items in the inventory are drawn in small worlds with a sky
+// of their own, and after they are gone that pointer still points to it until the next picture has begun
+zCSkyControler_Outdoor* Sky() {
+  zCWorld* world = ogame ? ogame->GetGameWorld() : nullptr;
+  zCSkyControler* sky = world ? world->activeSkyControler : nullptr;
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
+  static int wrong = 0;
+  if (test && sky && zCSkyControler::s_activeSkyControler != sky && wrong++ < 5) Log("TEST the active sky belongs to another world");
+  return sky ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(sky) : nullptr;
+}
+
 float g_sunWay[3] = {};
 // 1 = the sun is up, less for the moon
 static float g_sunLight = 0;
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
-  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  auto* sky = Sky();
   if (!sky || sky->m_bDarkSky) return s;
   float best = 0;
   g_sunLight = 0;
@@ -397,7 +408,7 @@ Place PlaceNow(zCCamera& camera) {
   oCNpc* player = oCNpc::player;
   const float open = 1 - roofed.To(player && player->GetSectorNameVobIsIn() ? 1.0f : 0.0f, 1.5f, passed);
   g_open = open;
-  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  auto* sky = Sky();
   if (!sky) return r;
   for (int i = 0; i < 3; i++) r.above[i] = std::clamp(sky->masterState.fogColor[i] / 255, 0.0f, 1.0f);
 
