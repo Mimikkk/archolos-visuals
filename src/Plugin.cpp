@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include "Visuals.h"
 
 #define ZV_VERSION "0.2.0"
@@ -67,13 +68,19 @@ static void ReadSettings() {
   g_wanted.air = percent("SunnyAir");
   g_wanted.lamps = percent("LampLight");
   g_wanted.bounce = percent("ReflectedLight");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
-      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100);
+  g_wanted.water = percent("Water");
+  g_wanted.wet = percent("WetGround");
+  g_wanted.mist = percent("MorningMist");
+  g_wanted.talk = percent("SoftTalks");
+  g_wanted.wind = percent("Wind");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
   g_set.on = on;
-  if (!on) { g_set.night = 0; g_set.shader = false; }
+  if (!on) { g_set.night = 0; g_set.shader = false; g_set.wind = 0; }
 }
 
 // ================================================================ for tests: ZVISUALS_TEST=<hour> sets the time and changes between off and on
@@ -96,6 +103,8 @@ void __fastcall Render_h(void* self, void* edx) {
   held = down;
   if (TestHour() >= 0 && ogame && ogame->GetWorldTimer()) {
     int& frames = g_testFrame;
+    // monsters do not wait until the pictures are done
+    if (oCNpc::player) { oCNpc::player->attribute[NPC_ATR_HITPOINTS] = oCNpc::player->attribute[NPC_ATR_HITPOINTSMAX]; oCNpc::player->SetFlag(2); }
     // setting the time is expensive: all people get their daily routine again
     int hour = 0, minute = 0;
     ogame->GetWorldTimer()->GetTime(hour, minute);
@@ -118,6 +127,7 @@ void __fastcall Render_h(void* self, void* edx) {
 
 // The world has been drawn, the interface has not
 static zCCamera* g_camera = nullptr;
+static bool g_early = false;
 static View Eye() {
   float x = 90, y = 60;
   g_camera->GetFOV(x, y);
@@ -129,9 +139,10 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   // items in the inventory are drawn in small worlds of their own
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) g_camera = &camera;
+  g_early = false;
   Hook_WorldRender(world, edx, camera);
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
-  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight)); }
+  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
   // the last picture of each part of a test
   if (g_testFrame % 150 == 148 && ogame && world == ogame->GetGameWorld()) {
     char path[64];
@@ -141,18 +152,107 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   g_camera = nullptr;
 }
 
-// zCRnd_D3D::RenderAlphaSortList: water, smoke, glass. The sky calls it four times before anything of the world is there. The call that
-// counts is the one at the end of zCWorld::Render
+// zCRnd_D3D::RenderAlphaSortList: water, smoke, glass. It is called seven times in a picture: for the sky, for the world, for
+// rain. The one that counts comes from the sky after the world has been drawn (under a roof
+// 0x005E02D9, outdoors 0x005E0489). At the end of the picture (0x00621847) it is
+// called once more, for worlds without a sky
 void __fastcall SeeThrough_h(void*, void*);
 static auto Hook_SeeThrough = Union::CreateHook((void*)0x00650A60, &SeeThrough_h, Union::HookType::Hook_Detours);
+
+// Water first and alone, then its shader, then smoke and glass and everything else over it
+static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun& sun, const Place& place) {
+  // zCRndAlphaSortObject_WorldPoly: a polygon of the world. It is the second thing after the head of the list entry
+  struct WorldPoly { void** table; zCRndAlphaSortObject* next; float distance; zCPolygon* poly; };
+  void** const kWorldPoly = (void**)0x00832BC8;
+  int& waiting = *(int*)0x0099AA70;
+  int& drawn = *(int*)0x0099AA7C;
+  auto& bucket = renderer->xd3d_alphaSortBucket;
+  auto isWater = [&](zCRndAlphaSortObject* o) {
+    if (*(void***)o != kWorldPoly) return false;
+    const zCPolygon* p = ((WorldPoly*)o)->poly;
+    return p && p->material && p->material->matGroup == zMAT_GROUP_WATER;
+  };
+  int water = 0;
+  for (auto* o : bucket) for (; o; o = o->nextSortObject) water += isWater(o);
+  if (TestHour() >= 0 && g_testFrame % 150 == 140) {
+    int all = 0, polys = 0, groups[8] = {}; std::string names;
+    for (auto* o : bucket) for (; o; o = o->nextSortObject) {
+      all++;
+      if (*(void***)o == kWorldPoly) { polys++; auto* p = ((WorldPoly*)o)->poly; if (p && p->material) { groups[p->material->matGroup & 7]++; if (names.size() < 150 && p->material->texture && names.find(p->material->texture->GetObjectName().ToChar()) == std::string::npos) names += std::string(" ") + p->material->texture->GetObjectName().ToChar(); } }
+    }
+    Log("TEST see-through: %d, of the world %d (%d waiting, %d drawn), water %d, groups %d %d %d %d %d %d %d,%s", all, polys, waiting, drawn, water, groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], names.c_str());
+  }
+  if (!water || drawn != 0 || !Post_WaterBegin(eye)) return;
+
+  zCRndAlphaSortObject* rest[MAXBUCKETS];
+  for (int i = 0; i < MAXBUCKETS; i++) {
+    zCRndAlphaSortObject* o = bucket[i], ** toWater = &bucket[i], ** toRest = &rest[i];
+    while (o) {
+      zCRndAlphaSortObject* const next = o->nextSortObject;
+      auto**& to = isWater(o) ? toWater : toRest;
+      *to = o;
+      to = &o->nextSortObject;
+      o = next;
+    }
+    *toWater = nullptr;
+    *toRest = nullptr;
+  }
+  // the engine draws polygons in heaps, and the last heap when it has seen as many as it knows of
+  const int all = waiting, polys = renderer->xd3d_numAlphaPolys;
+  waiting = water;
+  Hook_SeeThrough(renderer, edx);
+  waiting = all - water;
+  drawn = 0;
+  renderer->xd3d_numAlphaPolys = polys;
+  for (int i = 0; i < MAXBUCKETS; i++) bucket[i] = rest[i];
+  Post_WaterEnd(eye, sun, place);
+}
+
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
-  if (g_camera && (unsigned)_ReturnAddress() == 0x00621847) {
+  const unsigned from = (unsigned)_ReturnAddress();
+  if (g_camera && !g_early && (from == 0x005E02D9 || from == 0x005E0489 || from == 0x00621847)) {
+    g_early = true;
     const View eye = Eye();
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
     const Lamps lamps = LampsNow(*g_camera);
-    Post_Early(eye, sun, lamps);
+    const Place place = PlaceNow(*g_camera);
+    Post_Early(eye, sun, lamps, place);
+    DrawWater((zCRnd_D3D*)renderer, edx, eye, sun, place);
   }
   Hook_SeeThrough(renderer, edx);
+}
+
+// ================================================================ wind
+// The engine can bend trees and bushes in the wind, but hardly anything in the world asks for it. Plants get it only while they are drawn,
+// so nothing of it can get into a saved game
+static bool IsPlant(zCVisual* visual) {
+  // the engine may use an address again for something else, so the name is kept with it
+  static std::unordered_map<zCVisual*, std::pair<std::string, bool>> known;
+  const zSTRING name = visual->GetVisualName();
+  const char* text = name.ToChar();
+  if (!text) return false;
+  auto& k = known[visual];
+  if (k.first != text) {
+    k.first = text;
+    k.second = false;
+    for (const char* part : { "TREE", "BUSH", "GRASS", "PLANT", "FERN", "WEED", "REED", "LEAF", "FLOWER", "WHEAT", "CORN", "SHRUB" }) k.second |= strstr(text, part) != nullptr;
+    // dead wood does not bend
+    for (const char* part : { "TRUNK", "STUMP", "LOG", "ROOT", "DEAD", "CUT", "STONE", "ROCK", "POT", "WOOD" }) k.second &= strstr(text, part) == nullptr;
+    if (k.second && TestHour() >= 0) { static int n = 0; if (n++ < 25) Log("TEST plant %s", text); }
+  }
+  return k.second;
+}
+int __fastcall VobRender_h(zCVob*, zTRenderContext&);
+static auto Hook_VobRender = Union::CreateHook((void*)0x006015D0, &VobRender_h, Union::HookType::Hook_Detours);
+int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
+  if (g_set.wind <= 0 || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return Hook_VobRender(vob, context);
+  const float strength = vob->m_aniModeStrength;
+  vob->m_AniMode = zVISUAL_ANIMODE_WIND;
+  vob->m_aniModeStrength = 0.6f * g_set.wind;
+  const int result = Hook_VobRender(vob, context);
+  vob->m_AniMode = zVISUAL_ANIMODE_NONE;
+  vob->m_aniModeStrength = strength;
+  return result;
 }
 
 } // namespace Gothic_II_Addon

@@ -182,4 +182,62 @@ Lamps LampsNow(zCCamera& camera) {
   return l;
 }
 
+// ================================================================ the sky, the weather and the talk
+// goes to a goal in a number of seconds
+struct Slow {
+  float now = 0;
+  float To(float goal, float seconds, float passed) { now += std::clamp(goal - now, -passed / seconds, passed / seconds); return now; }
+};
+
+Place PlaceNow(zCCamera& camera) {
+  static ULONGLONG before = 0;
+  static Slow roofed, wet, talk;
+  const ULONGLONG time = GetTickCount64();
+  // twice in one picture is no problem: the second time nothing has passed
+  const float passed = std::min((time - before) / 1000.0f, 0.5f);
+  before = time;
+
+  Place r{};
+  const zMAT4& m = camera.camMatrix;
+  for (int k = 0; k < 3; k++) {
+    for (int j = 0; j < 3; j++) r.world[k][j] = m[j][k];
+    r.world[k][3] = -(m[0][k] * m[0][3] + m[1][k] * m[1][3] + m[2][k] * m[2][3]);
+  }
+  r.above[3] = (time % 3600000) / 1000.0f;
+  oCNpc* player = oCNpc::player;
+  const float open = 1 - roofed.To(player && player->GetSectorNameVobIsIn() ? 1.0f : 0.0f, 1.5f, passed);
+  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  if (!sky) return r;
+  for (int i = 0; i < 3; i++) r.above[i] = std::clamp(sky->masterState.fogColor[i] / 255, 0.0f, 1.0f);
+
+  // a wet ground needs a minute of rain, and four minutes to dry
+  const float rain = std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
+  const float soaked = wet.To(rain > 0.1f ? 1.0f : 0.0f, rain > 0.1f ? 60.0f : 240.0f, passed);
+  r.weather[1] = g_set.wet * soaked * open;
+
+  // from four to nine in the morning, most of it at six. The day of the sky begins at noon
+  const float hour = fmodf(sky->masterTime * 24 + 12, 24.0f);
+  const float morning = hour < 6 ? std::clamp((hour - 4) / 2, 0.0f, 1.0f) : std::clamp((9 - hour) / 3, 0.0f, 1.0f);
+  r.weather[0] = sky->m_bDarkSky ? 0 : g_set.mist * open * std::max(morning, 0.35f * soaked * (1 - rain));
+  if (player) r.weather[3] = player->bbox3D.mins[1];
+
+  // somebody talks to the player
+  auto& info = oCInformationManager::GetInformationManager();
+  const bool talks = !info.HasFinished() && info.Npc && player;
+  static float distance = 0;
+  if (talks) {
+    float far_ = 0;
+    for (zCVob* v : { (zCVob*)info.Npc, (zCVob*)player }) {
+      const zVEC3 p = v->GetPositionWorld();
+      far_ = std::max(far_, m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3]);
+    }
+    distance = std::max(far_, 150.0f);
+  }
+  const float soft = talk.To(talks ? 1.0f : 0.0f, 0.6f, passed) * std::min(g_set.talk, 1.0f);
+  // from far away to right behind them
+  if (soft > 0.01f) r.weather[2] = distance / soft;
+  r.sea[0] = g_set.water;
+  return r;
+}
+
 } // namespace Gothic_II_Addon

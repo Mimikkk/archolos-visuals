@@ -23,14 +23,14 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {};
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -38,6 +38,16 @@ static D3DSURFACE_DESC g_size{};
 typedef HRESULT(WINAPI* SetDepthFn)(IDirect3DDevice9*, IDirect3DSurface9*);
 static SetDepthFn Hook_SetDepth = nullptr;
 static HRESULT WINAPI SetDepth_h(IDirect3DDevice9* device, IDirect3DSurface9* s) { return Hook_SetDepth(device, s && s == g_gameDepth && g_depthSurface ? g_depthSurface : s); }
+
+// the game draws water without a trace in the depth map. While this is on, it leaves one
+typedef HRESULT(WINAPI* SetStateFn)(IDirect3DDevice9*, D3DRENDERSTATETYPE, DWORD);
+static SetStateFn Hook_SetState = nullptr;
+static bool g_leaveDepth = false;
+static DWORD g_wantedWrite = 0;
+static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE state, DWORD value) {
+  if (g_leaveDepth && state == D3DRS_ZWRITEENABLE) { g_wantedWrite = value; value = TRUE; }
+  return Hook_SetState(device, state, value);
+}
 
 static void DropTextures() {
   if (g_depthSurface && g_device) {
@@ -49,7 +59,7 @@ static void DropTextures() {
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1] }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom }) Drop(*t);
   g_size = {};
 }
 
@@ -96,6 +106,7 @@ static void FindDevice() {
     Hook_Reset = hook(f[16], &Reset_h);
     Hook_BeginScene = hook(f[41], &BeginScene_h);
     Hook_SetDepth = hook(f[39], &SetDepth_h);
+    Hook_SetState = hook(f[57], &SetState_h);
     IDirect3DDevice9Ex* ex = nullptr;
     if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }
   }
@@ -162,6 +173,8 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   HRESULT hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_copy, nullptr);
   if (FAILED(hr)) return Fail("copy of the picture", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_smooth, nullptr))) return Fail("picture with smooth edges", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_bottom, nullptr))) return Fail("ground under water", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &g_ground, nullptr))) return Fail("distances", hr);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
   g_size = d;
@@ -210,7 +223,7 @@ struct Session {
   D3DVIEWPORT9 view{};
   bool ready = false, deep = false, began = false;
 
-  Session(const View& eye, const Sun& sun) {
+  Session(const View& eye, const Sun& sun, const Place& place) {
     if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
     D3DSURFACE_DESC d{};
     target->GetDesc(&d);
@@ -228,8 +241,8 @@ struct Session {
       { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 },
       { D3DRS_COLORWRITEENABLE, 15 } };
     for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
-    for (int i = 0; i < 4; i++) {
-      const D3DTEXTUREFILTERTYPE filter = i == 2 ? D3DTEXF_POINT : D3DTEXF_LINEAR;
+    for (int i = 0; i < 6; i++) {
+      const D3DTEXTUREFILTERTYPE filter = i == 2 || i == 4 ? D3DTEXF_POINT : D3DTEXF_LINEAR;
       g_device->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); g_device->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
       g_device->SetSamplerState(i, D3DSAMP_MINFILTER, filter); g_device->SetSamplerState(i, D3DSAMP_MAGFILTER, filter);
       g_device->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE); g_device->SetSamplerState(i, D3DSAMP_SRGBTEXTURE, FALSE);
@@ -242,11 +255,12 @@ struct Session {
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
     g_device->SetPixelShaderConstantF(5, &sun.x, 3);
+    g_device->SetPixelShaderConstantF(33, place.world[0], 6);
   }
   ~Session() {
     if (ready) {
       if (began) g_device->EndScene();
-      for (int i = 0; i < 4; i++) g_device->SetTexture(i, nullptr);
+      for (int i = 0; i < 6; i++) g_device->SetTexture(i, nullptr);
       g_device->SetRenderTarget(0, target);
     }
     if (before) { g_device->SetDepthStencilSurface(depth); before->Apply(); g_device->SetViewport(&view); }
@@ -273,9 +287,9 @@ static bool Ready() {
   return g_device && !g_broken && (g_vs || Compile());
 }
 
-void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps) {
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0)) return;
-  Session s(eye, sun);
+void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0)) return;
+  Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
   g_device->SetTexture(2, g_depth);
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
@@ -286,20 +300,58 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps) {
   PassTo(CORNERBLUR, g_corner[0], g_corner[1], 2, 0);
   PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 2);
   g_device->SetTexture(3, g_corner[0]);
+  // wet ground mirrors what is around it
+  if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); }
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
 }
 
-void Post_Late(const View& eye, const Sun& sun) {
+// ================================================================ water
+bool Post_WaterBegin(const View& eye) {
+  if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !g_ground) return false;
+  IDirect3DSurface9* depth = nullptr;
+  g_device->GetDepthStencilSurface(&depth);
+  const bool ours = depth == g_depthSurface;
+  Drop(depth);
+  if (!ours) return false;
+  {
+    // the picture and the distances without water
+    Session s(eye, Sun{}, Place{});
+    if (!s.ready || !s.deep) return false;
+    IDirect3DSurface9* to = nullptr;
+    g_bottom->GetSurfaceLevel(0, &to);
+    g_device->StretchRect(s.copy, nullptr, to, nullptr, D3DTEXF_NONE);
+    Drop(to);
+    g_device->SetTexture(2, g_depth);
+    PassTo(GROUND, g_copy, g_ground);
+  }
+  g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_wantedWrite);
+  g_leaveDepth = true;
+  Hook_SetState(g_device, D3DRS_ZWRITEENABLE, TRUE);
+  return true;
+}
+void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
+  g_leaveDepth = false;
+  Hook_SetState(g_device, D3DRS_ZWRITEENABLE, g_wantedWrite);
+  Session s(eye, sun, place);
+  if (!s.ready || !s.deep) return;
+  g_device->SetTexture(2, g_depth);
+  g_device->SetTexture(4, g_ground);
+  g_device->SetTexture(5, g_bottom);
+  s.Finish(WATER, g_copy);
+}
+
+void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   const bool ready = Ready();
   if (g_is11) { Post11_Late(); return; }
   if (!ready) return;
   if (Post_ShowShade()) return;
   Sun seen = sun;
   if (!g_depthSurface) seen.rays = 0;
-  Session s(eye, seen);
+  Session s(eye, seen, place);
   if (!s.ready) return;
-  if (!s.deep && seen.rays > 0) return;
+  if (!s.deep && (seen.rays > 0 || place.weather[2] > 0)) return;
+  if (s.deep) g_device->SetTexture(2, g_depth);
   IDirect3DTexture9* picture = g_copy;
   if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
   PassTo(SMALL, picture, g_small[0]);
@@ -308,7 +360,6 @@ void Post_Late(const View& eye, const Sun& sun) {
     PassTo(BLUR, g_small[1], g_small[0], 0, step);
   }
   if (seen.rays > 0) {
-    g_device->SetTexture(2, g_depth);
     PassTo(RAYSTART, picture, g_corner[0]);
     PassTo(RAY, g_corner[0], g_corner[1], 0.85f, 1);
     PassTo(RAY, g_corner[1], g_corner[0], 0.12f, 1);
