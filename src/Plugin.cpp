@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.8.2"
+#define ZV_VERSION "0.8.3"
 
 namespace Gothic_II_Addon {
 
@@ -200,6 +200,30 @@ static View Eye() {
   g_camera->GetFOV(x, y);
   return { g_camera->nearClipZ, g_camera->farClipZ, tanf(x * 0.00872665f), tanf(y * 0.00872665f) };
 }
+// A save can be loaded in the middle of a picture. The game has a new camera then, and the one of this picture is gone
+static bool Alive(const zCCamera& camera) { return ogame && (ogame->GetCamera() == &camera || zCCamera::activeCam == &camera); }
+// The new camera usually gets the memory of the old one, and then nothing happens. For the test the old memory is overwritten instead,
+// as if something else had been faster. zCSession::CamInit makes the new camera
+static void __fastcall CamInit_h(zCSession*, void*);
+using CamInitHook = decltype(Union::CreateHook((void*)0x005DEA80, &CamInit_h, Union::HookType::Hook_Detours));
+static CamInitHook* g_camInit = nullptr;
+static void __fastcall CamInit_h(zCSession* session, void* edx) {
+  zCCamera* const old = session->camera;
+  session->camera = nullptr;
+  (*g_camInit)(session, edx);
+  Log("TEST old camera %p, new camera %p", old, session->camera);
+  if (!old) return;
+  ((void(__thiscall*)(zCCamera*))0x0054A290)(old);
+  memset((void*)old, 0xF1, 0x924);
+}
+// for tests: ZVISUALS_NEST = load slot 18 when the world has been drawn, but not yet the rest of the picture. 1 = without the check for the camera
+static int NestTest() {
+  static const int nest = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("ZVISUALS_NEST", v, sizeof(v)) > 0 ? atoi(v) : -1;
+  }();
+  return nest;
+}
 void __fastcall WorldRender_h(void*, void*, zCCamera&);
 static auto Hook_WorldRender = Union::CreateHook((void*)0x00621700, &WorldRender_h, Union::HookType::Hook_Detours);
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
@@ -251,6 +275,18 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     }
   }
   Hook_WorldRender(world, edx, camera);
+  static bool loading = false;
+  if (NestTest() >= 0 && ours && !loading && g_testFrame % 300 == 250 && gameMan) {
+    loading = true;
+    Log("TEST load at the end of the world");
+    if (!g_camInit) g_camInit = new CamInitHook(Union::CreateHook((void*)0x005DEA80, &CamInit_h, Union::HookType::Hook_Detours));
+    gameMan->Read_Savegame(18);
+    loading = false;
+  }
+  if (!Alive(camera)) {
+    if (NestTest() >= 0) Log("TEST the camera was replaced while the picture was drawn");
+    if (NestTest() != 1) { g_camera = nullptr; return; }
+  }
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
   if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
@@ -356,6 +392,7 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
 
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
   const unsigned from = (unsigned)_ReturnAddress();
+  if (g_camera && !Alive(*g_camera) && NestTest() != 1) g_camera = nullptr;
   if (g_camera && !g_early && (from == 0x005E02D9 || from == 0x005E0489 || from == 0x00621847)) {
     g_early = true;
     const View eye = Eye();
