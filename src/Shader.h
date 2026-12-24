@@ -10,6 +10,8 @@ float4 Amount : register(c1);
 float4 More : register(c2);
 // near, far, half width and half height of the view at distance 1
 float4 View : register(c3);
+// x: moonlight, for renderers that calculate the light themselves
+float4 Extra : register(c4);
 sampler Depth : register(s2);
 sampler Corner : register(s3);
 sampler Picture : register(s0);
@@ -155,8 +157,17 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   float3 lo = min(c, min(min(a, b), min(d, e))), hi = max(c, max(max(a, b), max(d, e)));
   c = clamp(c + (c * 4 - a - b - d - e) * 0.11 * Amount.z, lo, hi);
 
+  // moonlight: dark things gain most, lights stay, and some of the blue goes, so that colors can be told apart again
+  if (Extra.x > 0) {
+    float gain = 1 + 1.9 * Extra.x;
+    c = c * gain / (1 + c * (gain - 1));
+    c = lerp(c, dot(c, kLight) * float3(0.84, 1.0, 1.42), 0.22 * saturate(Extra.x));
+  }
+
   // shadows: dark areas get lighter as a whole, bright ones stay. What counts is the surrounding, so contrast inside of them remains
-  float light = dot(c, kLight), around = max(dot(soft.rgb, kLight), 0.004);
+  float light = dot(c, kLight), around = dot(soft.rgb, kLight);
+  if (Extra.x > 0) around = around * (1 + 1.9 * Extra.x) / (1 + around * 1.9 * Extra.x);
+  around = max(around, 0.004);
   // near a strong edge the surrounding means little: half of it is something else. This keeps bright seams away from dark things
   around = lerp(around, max(light, 0.004), saturate(abs(light - around) * 3.5 - 0.15) * 0.8);
   float lifted = lerp(pow(around, 1 - 0.17 * Amount.x), around, smoothstep(0.0, 0.50, around));
@@ -184,6 +195,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
 
   // a little noise, less than one step of color, hides stripes in dark skies and fog
   float n = frac(52.9829189 * frac(dot(t / Pixel.xy + More.y * 5.588238, float2(0.06711056, 0.00583715))));
-  return float4(c + (n - 0.5) / 255, 1);
+  // not below zero: some renderers keep such colors and stumble over them later
+  return float4(max(c + (n - 0.5) / 255, 0), 1);
 }
 )HLSL";

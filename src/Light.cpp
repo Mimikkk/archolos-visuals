@@ -55,12 +55,27 @@ void __fastcall CalcTable_h(zCSkyControler_Outdoor* sky, void* edx, const zVEC3&
   }
 }
 
+static float g_night = 0;
+float NightNow() {
+  // slowly, so that a door does not work like a switch
+  static float now = 0;
+  static ULONGLONG before = 0;
+  const ULONGLONG time = GetTickCount64();
+  const float step = std::min((time - before) / 1500.0f, 1.0f);
+  before = time;
+  const bool roof = oCNpc::player && oCNpc::player->GetSectorNameVobIsIn();
+  const float goal = roof ? 0 : g_night;
+  now += std::clamp(goal - now, -step, step);
+  return now;
+}
+
 void __fastcall Interpolate_h(zCSkyControler_Outdoor*, void*);
 static auto Hook_Interpolate = Union::CreateHook((void*)0x005E8C20, &Interpolate_h, Union::HookType::Hook_Detours);
 void __fastcall Interpolate_h(zCSkyControler_Outdoor* sky, void* edx) {
   Hook_Interpolate(sky, edx);
+  g_night = sky->m_bDarkSky ? 0 : Night(sky->masterState.polyColor) * g_set.night;
   if (sky->m_bDarkSky) return;
-  const float night = Night(sky->masterState.polyColor) * g_set.night;
+  const float night = g_night;
   if (night <= 0) return;
   zVEC3& fog = sky->masterState.fogColor;
   const float target[3] = { kFog.r, kFog.g, kFog.b };

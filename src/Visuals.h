@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 // Windows.h defines them as macros
 #undef min
 #undef max
@@ -16,6 +18,8 @@ namespace Gothic_II_Addon {
     float edges = 1, corners = 1, sky = 1;
   };
   extern Settings g_set;
+  // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
+  float NightNow();
 
   void Log(const char* format, ...);
 
@@ -25,4 +29,10 @@ namespace Gothic_II_Addon {
   void Post_Early(const View& view);
   // when the whole world has been drawn
   void Post_Late(const View& view);
+  // the shader as text, or the file that replaces it
+  std::string ShaderSource();
+
+  // Post11.cpp: the same for GD3D11
+  bool Post11_Find();
+  void Post11_Late();
 }

@@ -2,7 +2,8 @@
 // device, copies the picture that has been drawn so far and draws it back through the shader. The interface comes later and stays as it is.
 //
 // The device is found by its functions: a small second device shows where BeginScene and Reset are, and the first call of the game's
-// device gives it away. Without Direct3D 9 (GD3D11, the original renderer) there is no shader, and the game goes on without it.
+// device gives it away. GD3D11 has its own way in Post11.cpp. With the original renderer
+// there is no shader, and the game goes on without it.
 
 #include <Windows.h>
 #include <Union/Hook.h>
@@ -20,7 +21,7 @@ namespace Gothic_II_Addon {
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 static IDirect3DDevice9* g_device = nullptr;
-static bool g_searched = false, g_broken = false;
+static bool g_searched = false, g_broken = false, g_is11 = false;
 
 static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {};
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
@@ -69,6 +70,7 @@ static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETER
 
 static void FindDevice() {
   g_searched = true;
+  if ((g_is11 = Post11_Find())) return;
   HMODULE owner = nullptr;
   std::string name;
   HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
@@ -109,16 +111,21 @@ static bool Fail(const char* what, HRESULT hr) {
   return false;
 }
 
-static bool Compile() {
-  HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
-  auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
-  if (!compile) return Fail("d3dcompiler_47.dll is missing", E_FAIL);
+std::string ShaderSource() {
   char exe[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, exe, MAX_PATH);
   std::string path = exe, source = kShader;
   path = path.substr(0, path.find_last_of("/\\") + 1) + "zVisuals.hlsl";
   std::ifstream file(path, std::ios::binary);
   if (file) { source.assign(std::istreambuf_iterator<char>(file), {}); Log("shader from %s", path.c_str()); }
+  return source;
+}
+
+static bool Compile() {
+  HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
+  auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
+  if (!compile) return Fail("d3dcompiler_47.dll is missing", E_FAIL);
+  const std::string source = ShaderSource();
 
   auto build = [&](const char* entry, const char* target, auto make) {
     ID3DBlob* code = nullptr, * errors = nullptr;
@@ -219,6 +226,8 @@ struct Session {
     const float amount[8] = { g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), g_set.sky, g_set.corners };
     g_device->SetPixelShaderConstantF(1, amount, 2);
     g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+    const float none[4] = {};
+    g_device->SetPixelShaderConstantF(4, none, 1);
   }
   ~Session() {
     if (ready) {
@@ -262,7 +271,9 @@ void Post_Early(const View& eye) {
 }
 
 void Post_Late(const View& eye) {
-  if (!Ready()) return;
+  const bool ready = Ready();
+  if (g_is11) { Post11_Late(); return; }
+  if (!ready) return;
   Session s(eye);
   if (!s.ready) return;
   IDirect3DTexture9* picture = g_copy;
