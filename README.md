@@ -22,16 +22,21 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `SmoothEdges` | Mixes the steps of edges |
 | `AmbientOcclusion` | Soft shade in corners and where things touch |
 | `SoftSky` | Clouds without hard patches |
+| `SunRays` | Rays of the sun, and faint ones of the moon |
+| `SunnyAir` | The air takes the color of the sun: gold in the evening |
 | `Shader` | 0 = only the light of the night |
 
 The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.h`.
 
 ## What it needs
 
-The shader works with renderers that use Direct3D 9, like GLegacyAltRenderer with DXVK. With GD3D11 or the original renderer there is
-no shader. Whether the light of the night works there was not tested.
+| Renderer | |
+|---|---|
+| Direct3D 9, also through DXVK (Vulkan), like GLegacyAltRenderer | everything |
+| GD3D11 | light of the night, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
+| the original renderer | only the light of the night, not tested |
 
-Tested on one PC (RTX 3060 Laptop, 1920 x 1080): 60 pictures per second with and without the plugin. `System\zVisuals.log` tells what was found.
+Tested on one PC (RTX 3060 Laptop, 1920 x 1080): about 60 pictures per second with and without the plugin. `System\zVisuals.log` tells what was found.
 
 ## Development
 

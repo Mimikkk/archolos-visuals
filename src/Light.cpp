@@ -82,4 +82,53 @@ void __fastcall Interpolate_h(zCSkyControler_Outdoor* sky, void* edx) {
   for (int i = 0; i < 3; i++) fog[i] = std::max(fog[i], fog[i] + (target[i] - fog[i]) * std::min(night, 1.5f));
 }
 
+// ================================================================ where the sun is, as in zCSkyControler_Outdoor::RenderPlanets (0x005E7830)
+float g_sunWay[3] = {};
+Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
+  Sun s{};
+  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  if (!sky || sky->m_bDarkSky) return s;
+  float best = 0;
+  // 0 = sun, 1 = moon
+  for (int i = 0; i < 2; i++) {
+    zCSkyPlanet& planet = sky->planets[i];
+    const float turn = ((sky->masterTime - 0.3f) * 1.25f + (i == 0 ? 0.5f : 0.0f)) * 6.2831853f;
+    // around the axis, against the clock
+    zVEC3 axis = planet.rotAxis, p = planet.pos;
+    axis.Normalize();
+    p.Normalize();
+    const float c = cosf(-turn), k = sinf(-turn), along = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2];
+    const zVEC3 cross(axis[1] * p[2] - axis[2] * p[1], axis[2] * p[0] - axis[0] * p[2], axis[0] * p[1] - axis[1] * p[0]);
+    zVEC3 at;
+    for (int j = 0; j < 3; j++) at[j] = p[j] * c + cross[j] * k + axis[j] * along * (1 - c);
+    // above the horizon
+    const float up = std::clamp((at[1] + 0.06f) / 0.14f, 0.0f, 1.0f), strong = up * (i == 0 ? 1.0f : 0.40f);
+    if (strong <= best) continue;
+    best = strong;
+    for (int j = 0; j < 3; j++) g_sunWay[j] = at[j];
+    const zMAT4& m = camera.camMatrix;
+    for (int j = 0; j < 3; j++) s.way[j] = m[j][0] * at[0] + m[j][1] * at[1] + m[j][2] * at[2];
+    // low = red gold, high = almost white, the moon = pale blue
+    const float high = std::clamp(at[1] / 0.55f, 0.0f, 1.0f);
+    const Rgb color = i == 0 ? Mix({ 1.0f, 0.52f, 0.22f }, { 1.0f, 0.93f, 0.78f }, sqrtf(high)) : Rgb{ 0.55f, 0.68f, 1.0f };
+    s.color[0] = color.r; s.color[1] = color.g; s.color[2] = color.b;
+    // the air is thickest for a low sun
+    s.air = strong * (i == 0 ? 1.0f - 0.55f * high : 0.6f);
+    s.rays = strong;
+  }
+  const float rain = std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
+  s.air *= g_set.air * (1 - 0.85f * rain);
+  s.rays *= g_set.rays * 0.48f * (1 - 0.85f * rain);
+  s.shape = halfWidth / halfHeight;
+  if (s.way[2] > 0.05f) {
+    s.x = 0.5f + s.way[0] / s.way[2] / halfWidth * 0.5f;
+    s.y = 0.5f - s.way[1] / s.way[2] / halfHeight * 0.5f;
+    // fade out when it leaves the picture
+    const float outside = std::max(fabsf(s.x - 0.5f), fabsf(s.y - 0.5f));
+    s.rays *= std::clamp((1.1f - outside) / 0.5f, 0.0f, 1.0f);
+  }
+  else s.rays = 0;
+  return s;
+}
+
 } // namespace Gothic_II_Addon

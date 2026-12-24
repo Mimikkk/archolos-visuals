@@ -14,7 +14,7 @@
 #include <string>
 #include "Visuals.h"
 
-#define ZV_VERSION "0.1.0"
+#define ZV_VERSION "0.2.0"
 
 namespace Gothic_II_Addon {
 
@@ -62,8 +62,10 @@ static void ReadSettings() {
   g_wanted.edges = percent("SmoothEdges");
   g_wanted.corners = percent("AmbientOcclusion");
   g_wanted.sky = percent("SoftSky");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
-      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100);
+  g_wanted.rays = percent("SunRays");
+  g_wanted.air = percent("SunnyAir");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -72,6 +74,7 @@ static void Use(bool on) {
 }
 
 // ================================================================ for tests: ZVISUALS_TEST=<hour> sets the time and changes between off and on
+static int g_testFrame = 0;
 static int TestHour() {
   static const int hour = [] {
     char v[8] = {};
@@ -89,11 +92,16 @@ void __fastcall Render_h(void* self, void* edx) {
   if (down && !held) { on = !on; if (screen) screen->PrintTimedCX(600, zSTRING(on ? "zVisuals: on" : "zVisuals: off"), 1500, nullptr); }
   held = down;
   if (TestHour() >= 0 && ogame && ogame->GetWorldTimer()) {
-    static int frames = 0;
+    int& frames = g_testFrame;
     // setting the time is expensive: all people get their daily routine again
     int hour = 0, minute = 0;
     ogame->GetWorldTimer()->GetTime(hour, minute);
     if (hour != TestHour()) ogame->SetTime(ogame->GetWorldTimer()->GetDay(), TestHour(), 30);
+    // look at the sun
+    if (frames % 60 == 30 && oCNpc::player) {
+      const zVEC3 at = oCNpc::player->GetPositionWorld();
+      oCNpc::player->SetHeadingYWorld(zVEC3(at[0] + g_sunWay[0] * 1000, at[1], at[2] + g_sunWay[2] * 1000));
+    }
     static ULONGLONG since = 0;
     if (frames % 150 == 0) {
       if (since) Log("TEST 150 pictures with zVisuals %s: %.1f ms each", on ? "on" : "off", (GetTickCount64() - since) / 150.0);
@@ -119,7 +127,14 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) g_camera = &camera;
   Hook_WorldRender(world, edx, camera);
-  if (ours) { g_camera = &camera; Post_Late(Eye()); }
+  if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
+  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight)); }
+  // the last picture of each part of a test
+  if (g_testFrame % 150 == 148 && ogame && world == ogame->GetGameWorld()) {
+    char path[64];
+    sprintf(path, "zVisuals-%02d-%s.bmp", g_testFrame / 300, g_set.on ? "on" : "off");
+    Post_Save(path);
+  }
   g_camera = nullptr;
 }
 
@@ -129,9 +144,10 @@ static auto Hook_SeeThrough = Union::CreateHook((void*)0x00650A60, &SeeThrough_h
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
   if (g_camera) {
     const View eye = Eye();
+    const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
     // once for each picture
     g_camera = nullptr;
-    Post_Early(eye);
+    Post_Early(eye, sun);
   }
   Hook_SeeThrough(renderer, edx);
 }

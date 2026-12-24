@@ -29,8 +29,8 @@ static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -197,7 +197,7 @@ struct Session {
   D3DVIEWPORT9 view{};
   bool ready = false, deep = false, began = false;
 
-  Session(const View& eye) {
+  Session(const View& eye, const Sun& sun) {
     if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
     D3DSURFACE_DESC d{};
     target->GetDesc(&d);
@@ -228,6 +228,7 @@ struct Session {
     g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
+    g_device->SetPixelShaderConstantF(5, &sun.x, 3);
   }
   ~Session() {
     if (ready) {
@@ -258,9 +259,9 @@ static bool Ready() {
   return g_device && !g_broken && (g_vs || Compile());
 }
 
-void Post_Early(const View& eye) {
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0)) return;
-  Session s(eye);
+void Post_Early(const View& eye, const Sun& sun) {
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0)) return;
+  Session s(eye, sun);
   if (!s.ready || !s.deep) return;
   g_device->SetTexture(2, g_depth);
   PassTo(CORNER, g_corner[1], g_corner[0]);
@@ -270,12 +271,15 @@ void Post_Early(const View& eye) {
   s.Finish(EARLY, g_copy);
 }
 
-void Post_Late(const View& eye) {
+void Post_Late(const View& eye, const Sun& sun) {
   const bool ready = Ready();
   if (g_is11) { Post11_Late(); return; }
   if (!ready) return;
-  Session s(eye);
+  Sun seen = sun;
+  if (!g_depthSurface) seen.rays = 0;
+  Session s(eye, seen);
   if (!s.ready) return;
+  if (!s.deep && seen.rays > 0) return;
   IDirect3DTexture9* picture = g_copy;
   if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
   PassTo(SMALL, picture, g_small[0]);
@@ -283,8 +287,36 @@ void Post_Late(const View& eye) {
     PassTo(BLUR, g_small[0], g_small[1], step, 0);
     PassTo(BLUR, g_small[1], g_small[0], 0, step);
   }
+  if (seen.rays > 0) {
+    g_device->SetTexture(2, g_depth);
+    PassTo(RAYSTART, picture, g_corner[0]);
+    PassTo(RAY, g_corner[0], g_corner[1], 0.85f, 1);
+    PassTo(RAY, g_corner[1], g_corner[0], 0.12f, 1);
+    g_device->SetTexture(3, g_corner[0]);
+  }
   g_device->SetTexture(1, g_small[0]);
   s.Finish(FINAL, picture);
+}
+
+void Post_Save(const char* path) {
+  if (!g_searched) FindDevice();
+  if (!g_device) return;
+  IDirect3DSurface9* target = nullptr, * plain = nullptr;
+  if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
+  D3DSURFACE_DESC d{};
+  target->GetDesc(&d);
+  D3DLOCKED_RECT r{};
+  if (SUCCEEDED(g_device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &plain, nullptr)) && SUCCEEDED(g_device->GetRenderTargetData(target, plain)) && SUCCEEDED(plain->LockRect(&r, nullptr, D3DLOCK_READONLY))) {
+    BITMAPFILEHEADER f{ 0x4D42, 54 + d.Width * d.Height * 4, 0, 0, 54 };
+    BITMAPINFOHEADER b{ 40, (LONG)d.Width, -(LONG)d.Height, 1, 32 };
+    std::ofstream out(path, std::ios::binary);
+    out.write((const char*)&f, sizeof(f));
+    out.write((const char*)&b, sizeof(b));
+    for (UINT y = 0; y < d.Height; y++) out.write((const char*)r.pBits + y * r.Pitch, d.Width * 4);
+    plain->UnlockRect();
+  }
+  Drop(plain);
+  Drop(target);
 }
 
 } // namespace Gothic_II_Addon

@@ -12,6 +12,12 @@ float4 More : register(c2);
 float4 View : register(c3);
 // x: moonlight, for renderers that calculate the light themselves
 float4 Extra : register(c4);
+// sun or moon. Place on the screen, how strong its rays are, width of the screen / height
+float4 SunPlace : register(c5);
+// its color, and how much it colors the air
+float4 SunColor : register(c6);
+// the direction to it, seen from the camera
+float4 SunWay : register(c7);
 sampler Depth : register(s2);
 sampler Corner : register(s3);
 sampler Picture : register(s0);
@@ -144,7 +150,38 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   if (Sky(Raw(t))) c = lerp(c, SoftSky(t, c), saturate(0.85 * More.z));
   // shade in corners, but not on what shines by itself
   else c *= lerp(1, tex2D(Corner, t).r, 0.75 * More.w * (1 - 0.7 * smoothstep(0.6, 0.95, max(c.r, max(c.g, c.b)))));
+  // the air between here and there takes the color of the sun, most of all when looking towards it
+  if (SunColor.w > 0) {
+    float d = Raw(t);
+    float3 way = normalize(Place(t, 1));
+    float towards = saturate(dot(way, SunWay.xyz));
+    float wide = pow(towards, 4), close = pow(towards, 24);
+    float air = Sky(d) ? 0.50 : 1 - exp(-max(Far(d) - 300, 0) / 16000);
+    float much = saturate(air * (0.24 * wide + 0.30 * close) * SunColor.w);
+    c = 1 - (1 - saturate(c)) * (1 - SunColor.rgb * much);
+  }
   return float4(c, 1);
+}
+
+// Rays: the bright sky near the sun, with holes where something stands in front of it ...
+float4 PS_RayStart(float2 t : TEXCOORD0) : COLOR {
+  if (!Sky(Raw(t))) return 0;
+  float away = length((t - SunPlace.xy) * float2(SunPlace.w, 1));
+  float near = saturate(1 - away / 0.75);
+  float light = dot(tex2D(Picture, t).rgb, kLight);
+  return float4((near * near * near * (0.35 + light)).xxx, 1);
+}
+// ... pulled away from the sun. Twice: far, then the gaps between the steps
+float4 PS_Ray(float2 t : TEXCOORD0) : COLOR {
+  float2 way = (SunPlace.xy - t) * Pixel.z / 20;
+  float n = frac(52.9829189 * frac(dot(t / Pixel.xy, float2(0.06711056, 0.00583715))));
+  float sum = 0, all = 0, w = 1;
+  for (int i = 0; i < 20; i++) {
+    sum += tex2Dlod(Picture, float4(t + way * (i + n * Pixel.w), 0, 0)).r * w;
+    all += w;
+    w *= 0.955;
+  }
+  return float4((sum / all).xxx, 1);
 }
 
 float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
@@ -192,6 +229,10 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   // glow around light, brighter without burning out
   float3 glow = soft.rgb * soft.a * 0.38 * More.x;
   c = 1 - (1 - saturate(c)) * (1 - saturate(glow));
+
+  // rays. Texture 3 belongs to them now
+  // things that are near keep their dark side
+  if (SunPlace.z > 0) c = 1 - (1 - saturate(c)) * (1 - saturate(SunColor.rgb * tex2D(Corner, t).r * SunPlace.z * (0.45 + 0.55 * saturate(Far(Raw(t)) / 2500))));
 
   // a little noise, less than one step of color, hides stripes in dark skies and fog
   float n = frac(52.9829189 * frac(dot(t / Pixel.xy + More.y * 5.588238, float2(0.06711056, 0.00583715))));
