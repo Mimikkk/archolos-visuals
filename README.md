@@ -47,7 +47,11 @@ The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Sh
 | GD3D11 | light of the night, wind, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
 | the original renderer | only the light of the night, not tested |
 
-Tested on one PC (RTX 3060 Laptop, 1920 x 1080): about 60 pictures per second with and without the plugin. `System\zVisuals.log` tells what was found.
+Tested on one PC only (RTX 3060 Laptop, 1920 x 1080, GLegacyAltRenderer with DXVK). Without a limit for the frame rate the effects took
+about 1.2 ms of each picture: 198 instead of 263 pictures per second at a beach, 215 instead of 294 in a forest. The middle of a city has
+not been measured. In the first seconds after a load the maps for shadows and relief are made, and pictures can take longer.
+
+`System\zVisuals.log` tells what was found.
 
 ## Development
 
