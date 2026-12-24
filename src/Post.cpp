@@ -34,6 +34,9 @@ static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] =
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
+// With MSAA the game keeps its own depth map, and a copy with one sample for each pixel is made whenever the shaders need it
+static IDirect3DSurface9* g_manySamples = nullptr;
+static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
@@ -203,6 +206,7 @@ static void DropTextures() {
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
+  Drop(g_manySamples);
   for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise }) Drop(*t);
   g_size = {};
   DropHeights();
@@ -357,13 +361,27 @@ static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect
 // from the next picture on the game draws its depth into a texture. The first picture has none yet
 static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) {
   if (g_noDepth || !depth) return false;
-  if (depth == g_depthSurface) return true;
+  if (IsOurDepth(depth)) {
+    if (g_manySamples) {
+      // an old trick of ATI that DXVK knows as well: this value resolves the depth map in use into the texture in slot 0
+      g_device->SetTexture(0, g_depth);
+      Hook_SetState(g_device, D3DRS_POINTSIZE, 0x7FA05000);
+      g_device->SetTexture(0, nullptr);
+    }
+    return true;
+  }
   D3DSURFACE_DESC d{};
   depth->GetDesc(&d);
-  if (g_depth || d.Width != picture.Width || d.Height != picture.Height || d.MultiSampleType != D3DMULTISAMPLE_NONE) return false;
+  if (g_depth || d.Width != picture.Width || d.Height != picture.Height) return false;
   const HRESULT hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'), D3DPOOL_DEFAULT, &g_depth, nullptr);
   if (FAILED(hr)) { Log("no depth map (%08lX): no ambient occlusion and no soft sky", hr); g_noDepth = true; return false; }
   g_depth->GetSurfaceLevel(0, &g_depthSurface);
+  if (d.MultiSampleType != D3DMULTISAMPLE_NONE) {
+    g_manySamples = depth;
+    g_manySamples->AddRef();
+    Log("depth map: format %d with %d samples, copied", d.Format, d.MultiSampleType);
+    return false;
+  }
   g_gameDepth = depth;
   g_gameDepth->AddRef();
   Log("depth map: format %d replaced", d.Format);
@@ -551,7 +569,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
     g_device->SetTexture(5, g_bottom);
     g_device->SetRenderTarget(0, s.target);
     g_device->SetViewport(&s.view);
-    g_device->SetDepthStencilSurface(g_depthSurface);
+    g_device->SetDepthStencilSurface(g_manySamples ? g_manySamples : g_depthSurface);
     g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
     g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
     g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
@@ -572,7 +590,7 @@ bool Post_WaterBegin(const View& eye) {
   if (g_set.water <= 0 || Post_ShowShade() || g_is11 || !Ready() || !g_depthSurface || !g_ground) return false;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
-  const bool ours = depth == g_depthSurface;
+  const bool ours = IsOurDepth(depth);
   Drop(depth);
   if (!ours) return false;
   {
@@ -647,6 +665,13 @@ void Post_Save(const char* path) {
   if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
   D3DSURFACE_DESC d{};
   target->GetDesc(&d);
+  // with MSAA there are several samples for each pixel, so first a plain copy
+  IDirect3DSurface9* flat = nullptr;
+  if (d.MultiSampleType != D3DMULTISAMPLE_NONE && SUCCEEDED(g_device->CreateRenderTarget(d.Width, d.Height, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &flat, nullptr))) {
+    g_device->StretchRect(target, nullptr, flat, nullptr, D3DTEXF_NONE);
+    Drop(target);
+    target = flat;
+  }
   D3DLOCKED_RECT r{};
   if (SUCCEEDED(g_device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &plain, nullptr)) && SUCCEEDED(g_device->GetRenderTargetData(target, plain)) && SUCCEEDED(plain->LockRect(&r, nullptr, D3DLOCK_READONLY))) {
     BITMAPFILEHEADER f{ 0x4D42, 54 + d.Width * d.Height * 4, 0, 0, 54 };

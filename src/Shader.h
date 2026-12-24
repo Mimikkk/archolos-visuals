@@ -200,7 +200,7 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
   }
   // far away the fog takes over
   float seen = saturate(1.6 - z / 6000) * Clear(z);
-  float shade = (1 - saturate(close / 10 * 3.2) * 0.82) * (1 - saturate(wide / 14 * 2.2) * 0.65);
+  float shade = (1 - saturate(close / 10 * 3.9) * 0.88) * (1 - saturate(wide / 14 * 2.2) * 0.65);
   return float4(back / 14 * 3.2 * seen, lerp(1, shade, seen));
 }
 
@@ -683,12 +683,19 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     water += SunColor.rgb * (pow(to, 90) * 0.16 + pow(to, 700) * 0.55) * saturate(Clouds.w) * (1 - 0.8 * Clouds.y);
   }
 
-  // foam: thin torn lines that come and go at the shore
-  float edge = saturate(1 - deep / 34), tear = Noise(w.xz / 15 + wave.xy * 6) * 0.6 + Noise(w.xz / 5.5) * 0.4;
-  float line_ = smoothstep(0.55, 0.95, edge + 0.22 * sin(deep * 0.22 - Above.w * 1.1 + tear * 3)) * smoothstep(0.38, 0.62, tear);
-  water = lerp(water, max(below, day * 0.85), line_ * 0.38);
+  // foam: lace that lies at the shore, and lines that run up to it and fade
+  if (z < 6000) {
+    float2 drift = w.xz + wave.xy * 60;
+    float lace = Noises(drift / 26 + Above.w * 0.05).x * 0.5 + Noises(drift / 11 - Above.w * 0.07).x * 0.32 + Noises(drift / 4.6).x * 0.18;
+    // straight down, not along the view: at a flat angle ten cm of water look like a meter
+    float down = (Behind(t) / z - 1) * abs(w.y - World[1].w);
+    float shore = saturate(1 - down / 24), run = frac(Above.w * 0.13 + Noises(w.xz / 260).x), at = lerp(42, 1, run);
+    float band = saturate(1 - abs(down - at) / (3.5 + at * 0.16)) * smoothstep(0, 0.25, run) * (1 - smoothstep(0.80, 1, run));
+    float foam = saturate(smoothstep(0.60 - 0.30 * shore, 0.78 - 0.22 * shore, lace) * shore * 1.2 + band * smoothstep(0.34, 0.60, lace) * 0.9);
+    water = lerp(water, max(below, day * lerp(1.0, 1.35, lace)), foam * 0.85 * (1 - smoothstep(3500, 6000, z)));
+  }
   // where it ends it gets clear, not cut
-  water = lerp(below, water, saturate(deep / 9));
+  water = lerp(below, water, saturate(deep / 4));
   // in the distance the fog of the game takes over
   return float4(lerp(c, water, is * saturate(Sea.x) * (1 - smoothstep(0.35, 0.95, z / View.y))), 1);
 }
