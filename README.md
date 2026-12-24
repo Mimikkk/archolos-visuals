@@ -28,7 +28,9 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `MorningMist` | Low mist from four to nine in the morning, and a little after rain |
 | `SoftTalks` | The background gets soft during a talk |
 | `Wind` | Trees, bushes and grass move |
-| `SoftSky` | Clouds without hard patches, and brighter stars |
+| `Clouds` | Clouds with volume, lit by the sun, instead of the flat ones of the game. Rain covers the sky |
+| `Relief` | Stones, planks and ground get depth (parallax occlusion), bumps and small shadows. The heights are made from each texture while playing, so texture mods work as well |
+| `SoftSky` | A sky without hard patches, and brighter stars |
 | `SunRays` | Rays of the sun, and faint ones of the moon |
 | `SunnyAir` | The air takes the color of the sun: gold in the evening |
 | `Shader` | 0 = only the light of the night |

@@ -18,7 +18,7 @@ namespace Gothic_II_Addon {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
@@ -29,8 +29,11 @@ namespace Gothic_II_Addon {
   Lamps LampsNow(zCCamera& camera);
   // camera to world with the place of the camera, color of the sky and seconds, mist / wet ground / distance of a talk / height of the
   // player's feet, strength of the water. The same order as in the shader, from register 33 on
-  struct Place { float world[3][4], above[4], weather[4], sea[4]; };
+  // Then: strength of the clouds, rain, how far the wind has moved them, light of the sun or moon
+  struct Place { float world[3][4], above[4], weather[4], sea[4], clouds[4]; };
   Place PlaceNow(zCCamera& camera);
+  // 0 = the player is under a roof, 1 = outdoors
+  float SunOpen();
   // the direction to the sun in the world, for tests
   extern float g_sunWay[3];
   Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight);
@@ -43,6 +46,12 @@ namespace Gothic_II_Addon {
   void Post_Start();
   // before water and everything else that can be seen through
   void Post_Early(const View& view, const Sun& sun, const Lamps& lamps, const Place& place);
+  // the shader draws clouds: the game can leave its own away
+  bool Post_HasClouds();
+  // walls, ground and things get a relief while this is on. depth = how deep, in cm. 0 = off
+  void Post_Relief(float depth);
+  // the light for it, seen from the camera: direction to the sun with its strength, place of the nearest lamp with its range
+  void Post_ReliefLight(const float sun[4], const float lamp[4]);
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
   bool Post_WaterBegin(const View& view);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);

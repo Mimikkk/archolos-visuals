@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include "Visuals.h"
 
-#define ZV_VERSION "0.3.0"
+#define ZV_VERSION "0.4.0"
 
 namespace Gothic_II_Addon {
 
@@ -73,9 +73,11 @@ static void ReadSettings() {
   g_wanted.mist = percent("MorningMist");
   g_wanted.talk = percent("SoftTalks");
   g_wanted.wind = percent("Wind");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  g_wanted.clouds = percent("Clouds");
+  g_wanted.relief = percent("Relief");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -139,7 +141,16 @@ static auto Hook_WorldRender = Union::CreateHook((void*)0x00621700, &WorldRender
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   // items in the inventory are drawn in small worlds of their own
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
-  if (ours) g_camera = &camera;
+  if (ours) {
+    g_camera = &camera;
+    // the lights for the relief
+    const Sun sun = SunNow(camera, 1, 1);
+    const Lamps lamps = LampsNow(camera);
+    const float light[4] = { sun.way[0], sun.way[1], sun.way[2], PlaceNow(camera).clouds[3] * SunOpen() };
+    float lamp[4] = { 0, 0, 0, 1 };
+    if (lamps.color[0][0] + lamps.color[0][1] + lamps.color[0][2] > 0) memcpy(lamp, lamps.place[0], 16);
+    Post_ReliefLight(light, lamp);
+  }
   g_early = false;
   Hook_WorldRender(world, edx, camera);
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
@@ -225,6 +236,33 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
   Hook_SeeThrough(renderer, edx);
 }
 
+// ================================================================ the clouds of the game
+// The sky has layers with a texture each: stars, clouds. The shader draws better clouds, so those of the game stay away
+// The stars of the night have clouds painted into them, so they go as well: the shader has stars of its own
+static bool IsCloud(zCSkyState*) {
+  if (!Post_HasClouds()) return false;
+  // places that the story wants to be dark keep their sky
+  auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
+  return sky && !sky->m_bDarkSky;
+}
+void __fastcall SkyPoly_h(zCSkyLayer*, void*, zCSkyState*);
+static auto Hook_SkyPoly = Union::CreateHook((void*)0x005E4E30, &SkyPoly_h, Union::HookType::Hook_Detours);
+void __fastcall SkyPoly_h(zCSkyLayer* layer, void* edx, zCSkyState* state) {
+  if (!IsCloud(state)) Hook_SkyPoly(layer, edx, state);
+}
+void __fastcall SkyDome_h(zCSkyLayer*, void*, zCSkyState*);
+static auto Hook_SkyDome = Union::CreateHook((void*)0x005E5240, &SkyDome_h, Union::HookType::Hook_Detours);
+void __fastcall SkyDome_h(zCSkyLayer* layer, void* edx, zCSkyState* state) {
+  if (!IsCloud(state)) Hook_SkyDome(layer, edx, state);
+}
+
+// the grey ones that come with rain
+void __fastcall SkyRain_h(zCSkyLayer*, void*, zCOLOR);
+static auto Hook_SkyRain = Union::CreateHook((void*)0x005E5D00, &SkyRain_h, Union::HookType::Hook_Detours);
+void __fastcall SkyRain_h(zCSkyLayer* layer, void* edx, zCOLOR color) {
+  if (!IsCloud(nullptr)) Hook_SkyRain(layer, edx, color);
+}
+
 // ================================================================ wind
 // The engine can bend trees and bushes in the wind, but hardly anything in the world asks for it. Plants get it only while they are drawn,
 // so nothing of it can get into a saved game
@@ -247,12 +285,30 @@ static bool IsPlant(zCVisual* visual) {
 }
 int __fastcall VobRender_h(zCVob*, zTRenderContext&);
 static auto Hook_VobRender = Union::CreateHook((void*)0x006015D0, &VobRender_h, Union::HookType::Hook_Detours);
+// zCRenderManager::PackVB: draws the polygons of the world
+void __fastcall Pack_h(void*, void*, void*);
+static auto Hook_Pack = Union::CreateHook((void*)0x005D9700, &Pack_h, Union::HookType::Hook_Detours);
+void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
+  const bool relief = g_camera && !g_early && g_set.relief > 0;
+  if (relief) Post_Relief(3.4f * g_set.relief);
+  Hook_Pack(manager, polygons, shader);
+  if (relief) Post_Relief(0);
+}
+
+static int DrawVob(zCVob* vob, zTRenderContext& context) {
+  // things that stand around, but no people and no items
+  const bool relief = g_camera && !g_early && g_set.relief > 0 && vob->visual && vob->type != zVOB_TYPE_ITEM && vob->type != zVOB_TYPE_NSC && zDYNAMIC_CAST<zCProgMeshProto>(vob->visual);
+  if (relief) Post_Relief(1.6f * g_set.relief);
+  const int result = Hook_VobRender(vob, context);
+  if (relief) Post_Relief(0);
+  return result;
+}
 int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
-  if (g_set.wind <= 0 || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return Hook_VobRender(vob, context);
+  if (g_set.wind <= 0 || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return DrawVob(vob, context);
   const float strength = vob->m_aniModeStrength;
   vob->m_AniMode = zVISUAL_ANIMODE_WIND;
   vob->m_aniModeStrength = 0.6f * g_set.wind;
-  const int result = Hook_VobRender(vob, context);
+  const int result = DrawVob(vob, context);
   vob->m_AniMode = zVISUAL_ANIMODE_NONE;
   vob->m_aniModeStrength = strength;
   return result;

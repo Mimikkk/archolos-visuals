@@ -12,6 +12,10 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <vector>
 #include <tlhelp32.h>
 #include "Shader.h"
 #include "Visuals.h"
@@ -23,14 +27,14 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr;
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -49,6 +53,106 @@ static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE st
   return Hook_SetState(device, state, value);
 }
 
+// ================================================================ relief
+// The heights of a texture are made on the graphics card when it is seen for the first time. The renderer may put another picture into
+// the same texture later, so they are made again from time to time, one texture in each picture
+struct Heights { IDirect3DTexture9* texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
+static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
+static std::vector<IDirect3DTexture9*> g_wanted;
+static unsigned g_picture = 0;
+static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 };
+static DWORD g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
+static const D3DSAMPLERSTATETYPE kSampler[5] = { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER };
+
+static void DropHeights() {
+  for (auto& h : g_heights) Drop(h.second.texture);
+  g_heights.clear();
+  for (auto*& t : g_wanted) Drop(t);
+  g_wanted.clear();
+}
+
+typedef HRESULT(WINAPI* DrawFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, UINT, UINT);
+typedef HRESULT(WINAPI* DrawIndexedFn)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+static DrawFn Hook_Draw = nullptr;
+static DrawIndexedFn Hook_DrawIndexed = nullptr;
+
+// true: the shader is set, and the drawing has to be followed by ReliefOff
+static bool ReliefOn() {
+  DWORD blend = 0, test = 0, op = 0, next = 0, fvf = 0;
+  g_device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
+  g_device->GetRenderState(D3DRS_ALPHATESTENABLE, &test);
+  g_device->GetTextureStageState(0, D3DTSS_COLOROP, &op);
+  g_device->GetTextureStageState(1, D3DTSS_COLOROP, &next);
+  g_device->GetFVF(&fvf);
+  // only what is drawn in the simple way: solid, picture x light
+  if (blend || test || op != D3DTOP_MODULATE || next != D3DTOP_DISABLE || (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ) return false;
+  IDirect3DPixelShader9* shader = nullptr;
+  g_device->GetPixelShader(&shader);
+  if (shader) { shader->Release(); return false; }
+  IDirect3DBaseTexture9* base = nullptr;
+  g_device->GetTexture(0, &base);
+  if (!base) return false;
+  bool on = false;
+  if (base->GetType() == D3DRTYPE_TEXTURE) {
+    auto* texture = (IDirect3DTexture9*)base;
+    D3DSURFACE_DESC d{};
+    texture->GetLevelDesc(0, &d);
+    Heights& h = g_heights[texture];
+    if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
+      if (!h.useless && g_wanted.size() < 64) {
+        bool waits = false;
+        for (auto* t : g_wanted) waits |= t == texture;
+        if (!waits) { texture->AddRef(); g_wanted.push_back(texture); }
+      }
+    }
+    else {
+      on = true;
+      g_device->SetTexture(1, h.texture);
+      g_device->SetPixelShader(g_ps[RELIEF]);
+    }
+    h.seen = g_picture;
+  }
+  base->Release();
+  return on;
+}
+static void ReliefOff() { g_device->SetPixelShader(nullptr); g_device->SetTexture(1, nullptr); }
+static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
+  const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
+  const HRESULT hr = Hook_Draw(device, type, start, count);
+  if (on) ReliefOff();
+  return hr;
+}
+static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, INT base, UINT lowest, UINT vertices, UINT start, UINT count) {
+  const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
+  const HRESULT hr = Hook_DrawIndexed(device, type, base, lowest, vertices, start, count);
+  if (on) ReliefOff();
+  return hr;
+}
+void Post_ReliefLight(const float sun[4], const float lamp[4]) { memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
+void Post_Relief(float depth) {
+  if (g_is11 || g_broken || !g_device || !g_vs || !g_depthSurface) depth = 0;
+  const bool was = g_reliefDepth > 0, on = depth > 0;
+  g_reliefDepth = depth;
+  if (on) {
+    const float numbers[12] = { depth, 2600, 0, 0, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3] };
+    g_device->SetPixelShaderConstantF(0, numbers, 3);
+  }
+  if (on == was) return;
+  if (on) {
+    g_device->GetTextureStageState(1, D3DTSS_TEXCOORDINDEX, &g_oldIndex);
+    g_device->GetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, &g_oldTransform);
+    g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION | 1);
+    g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    const DWORD wanted[5] = { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR };
+    for (int i = 0; i < 5; i++) { g_device->GetSamplerState(1, kSampler[i], &g_oldSampler[i]); g_device->SetSamplerState(1, kSampler[i], wanted[i]); }
+  }
+  else {
+    g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, g_oldIndex);
+    g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldTransform);
+    for (int i = 0; i < 5; i++) g_device->SetSamplerState(1, kSampler[i], g_oldSampler[i]);
+  }
+}
+
 static void DropTextures() {
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
@@ -59,8 +163,9 @@ static void DropTextures() {
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds }) Drop(*t);
   g_size = {};
+  DropHeights();
 }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
@@ -107,6 +212,8 @@ static void FindDevice() {
     Hook_BeginScene = hook(f[41], &BeginScene_h);
     Hook_SetDepth = hook(f[39], &SetDepth_h);
     Hook_SetState = hook(f[57], &SetState_h);
+    Hook_Draw = hook(f[81], &Draw_h);
+    Hook_DrawIndexed = hook(f[82], &DrawIndexed_h);
     IDirect3DDevice9Ex* ex = nullptr;
     if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }
   }
@@ -144,7 +251,7 @@ static DWORD WINAPI CompileAll(void*) {
     Code& c = g_code[i];
     if (!compile) { c.errors = "d3dcompiler_47.dll is missing"; continue; }
     ID3DBlob* errors = nullptr;
-    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : "VS", i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
+    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : "VS", i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(errors);
   }
@@ -175,6 +282,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_smooth, nullptr))) return Fail("picture with smooth edges", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_bottom, nullptr))) return Fail("ground under water", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &g_ground, nullptr))) return Fail("distances", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
   g_size = d;
@@ -255,7 +363,7 @@ struct Session {
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
     g_device->SetPixelShaderConstantF(5, &sun.x, 3);
-    g_device->SetPixelShaderConstantF(33, place.world[0], 6);
+    g_device->SetPixelShaderConstantF(33, place.world[0], 7);
   }
   ~Session() {
     if (ready) {
@@ -281,6 +389,41 @@ static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, f
   Pass(g_ps[shader], from, s, stepX, stepY);
   s->Release();
 }
+// inside of a session: heights for new textures, a few in each picture
+static void MakeHeights() {
+  g_picture++;
+  static size_t turn = 0;
+  if (g_wanted.empty() && !g_heights.empty()) {
+    // once more for one of them, and away with what has not been seen for long
+    auto it = g_heights.begin();
+    std::advance(it, turn++ % g_heights.size());
+    if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); g_heights.erase(it); }
+    else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_wanted.push_back(it->first); }
+  }
+  for (int n = 0; n < 6 && !g_wanted.empty(); n++) {
+    IDirect3DTexture9* from = g_wanted.back();
+    g_wanted.pop_back();
+    D3DSURFACE_DESC d{};
+    from->GetLevelDesc(0, &d);
+    Heights& h = g_heights[from];
+    const UINT w = std::clamp<UINT>(d.Width, 16, 512), t = std::clamp<UINT>(d.Height, 16, 512);
+    if (h.texture && (h.width != d.Width || h.height != d.Height)) Drop(h.texture);
+    // tiny ones have nothing to show
+    if (d.Width < 32 || d.Height < 32 || (!h.texture && FAILED(g_device->CreateTexture(w, t, 0, D3DUSAGE_RENDERTARGET | D3DUSAGE_AUTOGENMIPMAP, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &h.texture, nullptr)))) h.useless = true;
+    else {
+      h.width = d.Width; h.height = d.Height; h.format = d.Format;
+      for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(0, s, D3DTADDRESS_WRAP);
+      g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+      PassTo(HEIGHT, from, h.texture, std::max(0.0f, log2f(d.Width / 256.0f)), 0);
+      h.texture->GenerateMipSubLevels();
+      for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(0, s, D3DTADDRESS_CLAMP);
+      g_device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+    }
+    from->Release();
+  }
+  static size_t told = 0;
+  if (g_heights.size() > told + 100) { told = g_heights.size(); Log("heights of %u textures", (unsigned)told); }
+}
 bool Post_ShowShade();
 static bool Ready() {
   if (!g_searched) FindDevice();
@@ -288,9 +431,10 @@ static bool Ready() {
 }
 
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0)) return;
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0)) return;
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
+  MakeHeights();
   g_device->SetTexture(2, g_depth);
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
   PassTo(CORNER, g_copy, g_corner[0]);
@@ -302,9 +446,12 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetTexture(3, g_corner[0]);
   // wet ground mirrors what is around it
   if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); }
+  if (place.clouds[0] > 0) { PassTo(CLOUD, g_copy, g_clouds); g_device->SetTexture(1, g_clouds); }
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
 }
+
+bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
 
 // ================================================================ water
 bool Post_WaterBegin(const View& eye) {

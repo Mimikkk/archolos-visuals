@@ -85,11 +85,14 @@ void __fastcall Interpolate_h(zCSkyControler_Outdoor* sky, void* edx) {
 
 // ================================================================ where the sun is, as in zCSkyControler_Outdoor::RenderPlanets (0x005E7830)
 float g_sunWay[3] = {};
+// 1 = the sun is up, less for the moon
+static float g_sunLight = 0;
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
   auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
   if (!sky || sky->m_bDarkSky) return s;
   float best = 0;
+  g_sunLight = 0;
   // 0 = sun, 1 = moon
   for (int i = 0; i < 2; i++) {
     zCSkyPlanet& planet = sky->planets[i];
@@ -106,6 +109,7 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     const float up = std::clamp((at[1] + 0.06f) / 0.14f, 0.0f, 1.0f), strong = up * (i == 0 ? 1.0f : 0.40f);
     if (strong <= best) continue;
     best = strong;
+    g_sunLight = up * (i == 0 ? 1.0f : 0.13f);
     for (int j = 0; j < 3; j++) g_sunWay[j] = at[j];
     const zMAT4& m = camera.camMatrix;
     for (int j = 0; j < 3; j++) s.way[j] = m[j][0] * at[0] + m[j][1] * at[1] + m[j][2] * at[2];
@@ -257,6 +261,8 @@ struct Slow {
   float To(float goal, float seconds, float passed) { now += std::clamp(goal - now, -passed / seconds, passed / seconds); return now; }
 };
 
+static float g_open = 1;
+float SunOpen() { return g_open; }
 Place PlaceNow(zCCamera& camera) {
   static ULONGLONG before = 0;
   static Slow roofed, wet, talk;
@@ -271,9 +277,17 @@ Place PlaceNow(zCCamera& camera) {
     for (int j = 0; j < 3; j++) r.world[k][j] = m[j][k];
     r.world[k][3] = -(m[0][k] * m[0][3] + m[1][k] * m[1][3] + m[2][k] * m[2][3]);
   }
+  // how far the fog of the game reaches
+  float nearest = 0, farthest = 0;
+  int falloff = 0;
+  if (zrenderer) zrenderer->GetFogRange(nearest, farthest, falloff);
+  if (farthest <= nearest + 100) { nearest = 1e6f; farthest = 2e6f; }
+  r.sea[1] = nearest;
+  r.sea[2] = farthest;
   r.above[3] = (time % 3600000) / 1000.0f;
   oCNpc* player = oCNpc::player;
   const float open = 1 - roofed.To(player && player->GetSectorNameVobIsIn() ? 1.0f : 0.0f, 1.5f, passed);
+  g_open = open;
   auto* sky = zCSkyControler::s_activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(zCSkyControler::s_activeSkyControler) : nullptr;
   if (!sky) return r;
   for (int i = 0; i < 3; i++) r.above[i] = std::clamp(sky->masterState.fogColor[i] / 255, 0.0f, 1.0f);
@@ -305,6 +319,13 @@ Place PlaceNow(zCCamera& camera) {
   // from far away to right behind them
   if (soft > 0.01f) r.weather[2] = distance / soft;
   r.sea[0] = g_set.water;
+  r.clouds[0] = Post_HasClouds() && !sky->m_bDarkSky ? std::min(g_set.clouds, 1.0f) : 0;
+  r.clouds[1] = rain;
+  // the wind blows harder when it rains
+  static double blown = 0;
+  blown = fmod(blown + passed * (0.010 + 0.016 * rain), 4096.0);
+  r.clouds[2] = (float)blown;
+  r.clouds[3] = g_sunLight;
   // for tests: ZVISUALS_WET = wet ground, ZVISUALS_TALK = somebody talks three meters away
   static const bool testWet = GetEnvironmentVariableA("ZVISUALS_WET", nullptr, 0) > 0, testTalk = GetEnvironmentVariableA("ZVISUALS_TALK", nullptr, 0) > 0;
   if (testWet) r.weather[1] = g_set.wet;
