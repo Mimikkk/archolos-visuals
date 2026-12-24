@@ -9,6 +9,7 @@
 #include <ZenGin/zGothicAPI.h>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 #include "Visuals.h"
 #include "Scene.h"
@@ -185,6 +186,38 @@ static float FlameRangeByName(zCVob* vob) {
   return strstr(text, "FIRE") || strstr(text, "FLAME") ? 850.0f : 0.0f;
 }
 
+// How much of a lamp can be seen from the camera, 0 to 1. The glow of the air must not come through walls. Rays from the camera to the lamp
+// and to places around it, a few in each picture, and slow changes, so that it does not switch when somebody walks past
+static float Visible(const zVEC3& lamp, const zVEC3& eye) {
+  struct Seen { float now = -1, goal = 0; ULONGLONG checked = 0, used = 0; };
+  static std::unordered_map<unsigned long long, Seen> known;
+  static ULONGLONG cleaned = 0;
+  static int rays = 0;
+  static ULONGLONG frame = 0;
+  const ULONGLONG time = GetTickCount64();
+  if (time != frame) { frame = time; rays = 0; }
+  if (time - cleaned > 5000) { cleaned = time; for (auto i = known.begin(); i != known.end();) i = time - i->second.used > 5000 ? known.erase(i) : std::next(i); }
+  unsigned long long key = 0;
+  for (int j = 0; j < 3; j++) key = key << 21 | ((unsigned long long)(long long)floorf(lamp[j] / 40) & 0x1FFFFF);
+  Seen& s = known[key];
+  if (s.now < 0 || (time - s.checked > 120 && rays < 15)) {
+    static const float kAround[5][3] = { { 0, 0, 0 }, { 55, 20, 0 }, { -55, 20, 0 }, { 0, 20, 55 }, { 0, 20, -55 } };
+    int open = 0;
+    for (auto& o : kAround) {
+      const zVEC3 way(lamp[0] + o[0] - eye[0], lamp[1] + o[1] - eye[1], lamp[2] + o[2] - eye[2]);
+      open += !ogame->GetGameWorld()->TraceRayNearestHit(eye, way, (zCVob*)nullptr, zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP | zTRACERAY_FIRSTHIT);
+      rays++;
+    }
+    s.goal = std::min(open / 3.0f, 1.0f);
+    s.checked = time;
+  }
+  const float passed = s.used ? std::min((time - s.used) / 1000.0f, 0.1f) : 0;
+  s.used = time;
+  if (s.now < 0) s.now = s.goal;
+  s.now += std::clamp(s.goal - s.now, -passed * 3, passed * 3);
+  return s.now;
+}
+
 Lamps LampsNow(zCCamera& camera) {
   Lamps l{};
   l.light[0] = g_set.lamps;
@@ -199,7 +232,8 @@ Lamps LampsNow(zCCamera& camera) {
   zCBspTree& tree = ogame->GetGameWorld()->bspTree;
   if (!tree.bspRoot) return l;
 
-  struct Near { float weight; zVEC3 at; float range; Rgb color; };
+  // flame: there is something that burns or shines. Many lights of the game only make a room brighter and have no source
+  struct Near { float weight; zVEC3 at; float range; Rgb color; zVEC3 where; bool flame; };
   static std::vector<Near> list;
   list.clear();
   static std::vector<zCVobLight*> lights;
@@ -232,6 +266,7 @@ Lamps LampsNow(zCCamera& camera) {
     for (size_t k = 0; k < list.size() && !twice; k++) {
       const float x = list[k].at[0] - at[0], y = list[k].at[1] - at[1], z = list[k].at[2] - at[2];
       twice = x * x + y * y + z * z < (k < known ? 200.0f * 200.0f : 130.0f * 130.0f);
+      if (twice && k < known) list[k].flame = true;
       // the light of the game for a large fire often reaches only three meters
       if (twice && k < known && list[k].range < range) {
         list[k].range = range;
@@ -248,6 +283,10 @@ Lamps LampsNow(zCCamera& camera) {
 
   for (Near& n : list) {
     const zVEC3 p = n.at;
+    n.where = p;
+    // strong colors belong to spells and fires. Pale ones are the light of nowhere
+    const float most = std::max({ n.color.r, n.color.g, n.color.b, 1.0f }), least = std::min({ n.color.r, n.color.g, n.color.b });
+    n.flame |= least < most * 0.45f;
     for (int j = 0; j < 3; j++) n.at[j] = m[j][0] * p[0] + m[j][1] * p[1] + m[j][2] * p[2] + m[j][3];
     const float away = sqrtf(n.at[0] * n.at[0] + n.at[1] * n.at[1] + n.at[2] * n.at[2]);
     // behind the camera nothing of it can be seen
@@ -267,6 +306,7 @@ Lamps LampsNow(zCCamera& camera) {
     l.color[i][0] = n.color.r * fade;
     l.color[i][1] = n.color.g * fade;
     l.color[i][2] = n.color.b * fade;
+    l.color[i][3] = g_set.glowAir > 0 || g_set.bounce > 0 ? Visible(n.where, eye) * (n.flame ? 1 : -1) : 0;
   }
   static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
   static int calls = 0;

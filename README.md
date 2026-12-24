@@ -22,6 +22,8 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `SmoothEdges` | Mixes the steps of edges |
 | `AmbientOcclusion` | Contact shadows where things stand on the ground, and soft shade in corners |
 | `LampLight` | Lamps, torches and fires light everything around them, pixel by pixel. Fires reach further than in the original |
+| `GlowingAir` | The air around torches, fires and spells glows, with smoke and dust in it (volumetric light) |
+| `InsideLight` | Caves and houses are a little brighter |
 | `ReflectedLight` | Surfaces throw their color on what is next to them (global illumination, as far as the picture shows it) |
 | `Water` | The sea has waves with crests, surf and foam. Lakes and rivers are a mirror that never stands quite still. Soft reflections, a color that depends on the depth |
 | `WetGround` | Rain makes the ground dark and leaves puddles that reflect. They dry in a few minutes |

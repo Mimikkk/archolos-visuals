@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.6.2"
+#define ZV_VERSION "0.7.0"
 
 namespace Gothic_II_Addon {
 
@@ -85,11 +85,13 @@ static void ReadSettings() {
   g_wanted.relief = percent("Relief");
   g_wanted.gloss = percent("Gloss");
   g_wanted.sunShadows = percent("SunShadows");
+  g_wanted.inside = percent("InsideLight");
+  g_wanted.glowAir = percent("GlowingAir");
   // not good enough yet: too thin to be seen
   g_wanted.grass = 0;
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100, g_wanted.inside * 100, g_wanted.glowAir * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;

@@ -18,7 +18,7 @@ namespace Gothic_II_Addon {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength

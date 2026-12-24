@@ -29,7 +29,7 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr;
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
@@ -42,8 +42,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
 enum { VS_SHADOW, VS_GRASS, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -57,8 +57,10 @@ typedef HRESULT(WINAPI* SetStateFn)(IDirect3DDevice9*, D3DRENDERSTATETYPE, DWORD
 static SetStateFn Hook_SetState = nullptr;
 static bool g_leaveDepth = false;
 static DWORD g_wantedWrite = 0;
+static DWORD GoldenColor(DWORD c);
 static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE state, DWORD value) {
   if (g_leaveDepth && state == D3DRS_ZWRITEENABLE) { g_wantedWrite = value; value = TRUE; }
+  if (state == D3DRS_AMBIENT && device == g_device && g_set.shader && g_set.lamps > 0) value = GoldenColor(value);
   return Hook_SetState(device, state, value);
 }
 
@@ -238,6 +240,38 @@ void Post_Relief(float depth, float gloss, float wet) {
   if (!on && was) Kind(0);
 }
 
+// People and things get their light from Direct3D, partly without our shader. Red lamps are made golden there as well (see Golden in the shader)
+typedef HRESULT(WINAPI* SetLightFn)(IDirect3DDevice9*, DWORD, const D3DLIGHT9*);
+typedef HRESULT(WINAPI* SetMaterialFn)(IDirect3DDevice9*, const D3DMATERIAL9*);
+static SetLightFn Hook_SetLight = nullptr;
+static SetMaterialFn Hook_SetMaterial = nullptr;
+static void Golden(D3DCOLORVALUE& c) {
+  const float red = std::clamp((c.r - 3 * std::max(c.b, c.g * 0.45f)) / std::max(c.r, 0.02f) * 2.5f, 0.0f, 1.0f);
+  c.g += (std::max(c.g, c.r * 0.52f) - c.g) * red;
+  c.b += (std::max(c.b, c.r * 0.17f) - c.b) * red;
+  c.r *= 1 - 0.10f * red;
+}
+static DWORD GoldenColor(DWORD c) {
+  D3DCOLORVALUE v{ (c >> 16 & 255) / 255.0f, (c >> 8 & 255) / 255.0f, (c & 255) / 255.0f, 1 };
+  Golden(v);
+  return (c & 0xFF000000) | (DWORD)(v.r * 255 + 0.5f) << 16 | (DWORD)(v.g * 255 + 0.5f) << 8 | (DWORD)(v.b * 255 + 0.5f);
+}
+static bool IsGolden(IDirect3DDevice9* device) { return device == g_device && g_set.shader && g_set.lamps > 0; }
+static HRESULT WINAPI SetLight_h(IDirect3DDevice9* device, DWORD index, const D3DLIGHT9* light) {
+  if (!light || !IsGolden(device)) return Hook_SetLight(device, index, light);
+  D3DLIGHT9 l = *light;
+  Golden(l.Diffuse);
+  Golden(l.Ambient);
+  return Hook_SetLight(device, index, &l);
+}
+static HRESULT WINAPI SetMaterial_h(IDirect3DDevice9* device, const D3DMATERIAL9* material) {
+  if (!material || !IsGolden(device)) return Hook_SetMaterial(device, material);
+  D3DMATERIAL9 m = *material;
+  Golden(m.Ambient);
+  Golden(m.Emissive);
+  return Hook_SetMaterial(device, &m);
+}
+
 static void DropTextures() {
   if (g_depthSurface && g_device) {
     IDirect3DSurface9* now = nullptr;
@@ -249,7 +283,7 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -302,6 +336,8 @@ static void FindDevice() {
     Hook_SetDepth = hook(f[39], &SetDepth_h);
     Hook_SetState = hook(f[57], &SetState_h);
     Hook_Draw = hook(f[81], &Draw_h);
+    Hook_SetLight = hook(f[51], &SetLight_h);
+    Hook_SetMaterial = hook(f[49], &SetMaterial_h);
     Hook_SetStage = hook(f[67], &SetStage_h);
     Hook_SetSampler = hook(f[69], &SetSampler_h);
     Hook_DrawIndexed = hook(f[82], &DrawIndexed_h);
@@ -375,6 +411,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_smooth, nullptr))) return Fail("picture with smooth edges", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_bottom, nullptr))) return Fail("ground under water", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &g_ground, nullptr))) return Fail("distances", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_air, nullptr))) return Fail("air", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
@@ -542,6 +579,7 @@ static bool Ready() {
 
 static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
 static Lamps g_waterLamps{};
+static float g_inside[4] = {};
 static void BindNoise() {
   g_device->SetTexture(9, g_noise);
   for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(9, s, D3DTADDRESS_WRAP);
@@ -582,6 +620,9 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
   g_waterLamps = lamps;
   g_device->SetPixelShaderConstantF(63, g_shore, 1);
+  g_inside[0] = g_set.inside * (1 - place.rain[3]);
+  g_inside[1] = g_set.glowAir;
+  g_device->SetPixelShaderConstantF(64, g_inside, 1);
   Profile_Mark("shadow maps");
   if (g_set.corners > 0 || g_set.bounce > 0) {
   PassTo(HALF, g_copy, g_half);
@@ -702,8 +743,21 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     g_device->SetTexture(3, g_corner[0]);
   }
   Profile_Mark("glow, rays");
+  // the air around lamps. Without a texture there it would be black, which means nothing
+  if (s.deep && g_inside[1] > 0 && g_waterLamps.light[2] > 0 && g_noise) {
+    g_device->SetPixelShaderConstantF(8, g_waterLamps.light, 25);
+    g_device->SetPixelShaderConstantF(64, g_inside, 1);
+    BindNoise();
+    PassTo(AIR, picture, g_air);
+    g_device->SetTexture(10, g_air);
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(10, a, D3DTADDRESS_CLAMP);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, a, D3DTEXF_LINEAR);
+  }
+  else g_device->SetTexture(10, nullptr);
+  Profile_Mark("air");
   g_device->SetTexture(1, g_small[0]);
   s.Finish(FINAL, picture);
+  g_device->SetTexture(10, nullptr);
   Profile_Mark("final");
 }
 

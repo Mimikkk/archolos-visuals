@@ -37,6 +37,10 @@ float4 Clouds : register(c39);
 float4 Rain : register(c40);
 // height of the sea and of the nearest lake
 float4 Shore : register(c63);
+// how much brighter caves and houses are, how much the air around lamps glows
+float4 Inside : register(c64);
+// the glow of the air, half size
+sampler Air : register(s10);
 // from the world to the shadow maps: detailed and wide. x: strength
 float4 ShadowNear[3] : register(c41);
 float4 ShadowFar[3] : register(c44);
@@ -582,14 +586,24 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     }
 
     // torches and fires, for each pixel
+    // caves and houses: dark things gain most, lights stay
+    [branch] if (Inside.x > 0) {
+      float gain = 1 + 0.85 * Inside.x;
+      c = c * gain / (1 + c * (gain - 1));
+    }
+
     [branch] if (Light.x > 0 && Light.z > 0 && clear > 0) {
-      float3 sum = 0;
+      float3 sum = 0, wide = 0;
       for (int i = 0; i < 12; i++) {
         [branch] if (i >= Light.z) break;
         float3 v = Lamp[i].xyz - p;
         float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
         sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1)));
+        // what the walls around a lamp throw back fills the room, softly and much further than its own light. Only if the lamp can be seen
+        float reach = saturate(1 - l / (Lamp[i].w * 2.4 + 250));
+        wide += LampColor[i].rgb * abs(LampColor[i].a) * reach * reach * (0.75 + 0.25 * dot(v, n) / max(l, 1));
       }
+      sum += wide * 0.17 * Light.y;
       // at night everything looks blue, but it is not: a fire shows the real color
       float night = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b)));
       self = lerp(self, max(self.r, max(self.g, self.b)) * float3(1, 0.96, 0.9), 0.65 * night * saturate((self.b - self.r) * 4));
@@ -848,7 +862,13 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 #define ReliefUp View
 // how many pixels the height map has
 float4 HeightSize : register(c62);
+// Many lamps of the game are almost pure red. Flames are golden. Light with some blue in it stays as it is
+float3 Golden(float3 c) {
+  float red = saturate((c.r - 3 * max(c.b, c.g * 0.45)) / max(c.r, 0.02) * 2.5);
+  return float3(c.r * (1 - 0.10 * red), lerp(c.g, max(c.g, c.r * 0.52), red), lerp(c.b, max(c.b, c.r * 0.17), red));
+}
 float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast) {
+  light.rgb = Golden(light.rgb);
   float2 ux = ddx(uv), uy = ddy(uv);
   float3 px = ddx(p), py = ddy(p), n = cross(px, py);
   n = normalize(n);
@@ -963,6 +983,36 @@ float4 PS_ReliefLit(float4 light : COLOR0, float2 lit : TEXCOORD0, float2 uv : T
 
 float4 PS_Shade(float2 t : TEXCOORD0) : COLOR { return float4(tex2D(Picture, t).aaa * 0.7 + tex2D(Picture, t).rgb, 1); }
 
+)HLSL" R"HLSL(
+// Light in the air. How much of a lamp's light the dust along the look sends to the eye can be written down exactly, without steps:
+// the look goes past the lamp, and the closer it gets, the more there is. It ends where the wall is, so pillars stand in front of the glow
+float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
+  float d = Raw(t);
+  float3 way = Place(t, 1);
+  float far_ = (Sky(d) ? 30000 : Far(d)) * length(way), time = Above.w;
+  way = normalize(way);
+  float3 sum = 0;
+  for (int i = 0; i < 12; i++) {
+    [branch] if (i >= Light.z) break;
+    float3 to = Lamp[i].xyz;
+    float reach = Lamp[i].w * 1.25, along = dot(to, way), past = sqrt(max(dot(to, to) - along * along, 0));
+    [branch] if (past < reach && LampColor[i].a > 0.01) {
+      // only the part of the way that is within reach of the lamp
+      float half_ = sqrt(reach * reach - past * past), from = max(along - half_, 0), end = min(along + half_, far_);
+      [branch] if (end > from) {
+        float h = past + 38, much = (atan((end - along) / h) - atan((from - along) / h)) / h, rim = 1 - past / reach;
+        // smoke and dust are not even, and rise slowly
+        float3 a = ToWorld(way * lerp(from, end, 0.35)) + float3(World[0].w, World[1].w, World[2].w), b = ToWorld(way * lerp(from, end, 0.70)) + float3(World[0].w, World[1].w, World[2].w);
+        float dust = Noises(float2(a.x + a.z * 0.6, a.y - time * 13) / 85).x * 0.5 + Noises(float2(b.z - b.x * 0.5, b.y - time * 9) / 48 + 7.3).x * 0.3 + Noises(float2(b.x - b.z * 0.3, a.y - time * 17) / 23 + 3.1).x * 0.2;
+        sum += LampColor[i].rgb * LampColor[i].a * much * rim * rim * (0.35 + 1.3 * dust);
+      }
+    }
+  }
+  // by day the glow drowns in the light. In rain there is more to shine on
+  float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;
+  return float4(sum * 9.5 * Inside.y * (1 - 0.85 * day) * (1 + 0.5 * Clouds.y), 1);
+}
+
 // Rays: the bright sky near the sun, with holes where something stands in front of it ...
 float4 PS_RayStart(float2 t : TEXCOORD0) : COLOR {
   if (!Sky(Raw(t))) return 0;
@@ -1039,6 +1089,9 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   // glow around light, brighter without burning out
   float3 glow = soft.rgb * soft.a * 0.38 * More.x;
   c = 1 - (1 - saturate(c)) * (1 - saturate(glow));
+
+  // the air around lamps and fires
+  c = 1 - (1 - saturate(c)) * (1 - saturate(tex2D(Air, t).rgb));
 
   // a talk: what is behind gets soft
   if (Weather.z > 0) {
