@@ -1,5 +1,7 @@
 # archolos-visuals
 
+Also on [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194).
+
 Union plugin for *The Chronicles of Myrtana: Archolos*: nights in which something can be seen, and a clearer and nicer picture.
 
 **F8 switches everything off and on**, to compare.
