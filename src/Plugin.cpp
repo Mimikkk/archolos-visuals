@@ -133,7 +133,9 @@ void __fastcall Render_h(void* self, void* edx) {
       if (since) Log("TEST 150 pictures with zVisuals %s: %.1f ms each", on ? "on" : "off", (GetTickCount64() - since) / 150.0);
       since = GetTickCount64();
     }
-    on = frames++ / 150 % 2 == 1;
+    // measuring needs the effects all the time
+    static const bool always = GetEnvironmentVariableA("ZVISUALS_PROFILE", nullptr, 0) > 0;
+    on = frames++ / 150 % 2 == 1 || always;
   }
   Use(on);
   Hook_Render(self, edx);
@@ -157,6 +159,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
     g_camera = &camera;
+    Post_Begin();
     // the lights for the relief
     const Sun sun = SunNow(camera, 1, 1);
     const Lamps lamps = LampsNow(camera);

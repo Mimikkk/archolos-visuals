@@ -250,6 +250,9 @@ Lamps LampsNow(zCCamera& camera) {
   std::partial_sort(list.begin(), list.begin() + count, list.end(), [](const Near& a, const Near& b) { return a.weight < b.weight; });
   for (size_t i = 0; i < count; i++) {
     const Near& n = list[i];
+    // the rest of them is behind the camera or too far away
+    if (n.weight >= 2100) break;
+    l.light[2] = (float)(i + 1);
     for (int j = 0; j < 3; j++) l.place[i][j] = n.at[j];
     l.place[i][3] = n.range;
     // the last ones fade, so that none of them jumps in or out

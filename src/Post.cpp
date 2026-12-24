@@ -19,6 +19,7 @@
 #include <tlhelp32.h>
 #include "Shader.h"
 #include "Shadow.h"
+#include "Profile.h"
 #include "Visuals.h"
 
 namespace Gothic_II_Addon {
@@ -28,7 +29,7 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr;
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
@@ -38,8 +39,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
 enum { VS_SHADOW, VS_GRASS, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -65,6 +66,8 @@ struct Heights { IDirect3DTexture9* texture = nullptr; UINT width = 0, height = 
 static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
 static std::vector<IDirect3DTexture9*> g_wanted;
 static unsigned g_picture = 0;
+// DXVK takes a new pixel shader together with the fixed way for the vertices. Real Direct3D 9 does not
+static bool g_fastRelief = false;
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
 static DWORD g_oldNormal = 0, g_oldNormalTransform = 0, g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
 // The game reads its textures in the simplest way, and ground that is seen at a flat angle turns into streaks
@@ -116,7 +119,7 @@ static bool ReliefOn() {
     else {
       on = true;
       g_device->SetTexture(1, h.texture);
-      g_device->SetPixelShader(g_ps[RELIEF]);
+      g_device->SetPixelShader(g_ps[g_fastRelief ? RELIEFFAST : RELIEF]);
     }
     h.seen = g_picture;
   }
@@ -125,6 +128,7 @@ static bool ReliefOn() {
 }
 static void ReliefOff() { g_device->SetPixelShader(nullptr); g_device->SetTexture(1, nullptr); }
 static const Place* g_person = nullptr;
+
 void Post_Person(bool on, const Place* place) { g_person = on && !g_is11 && !g_broken && g_device && g_vs ? place : nullptr; }
 static HRESULT WINAPI Draw_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, UINT start, UINT count) {
   const bool on = g_reliefDepth > 0 && device == g_device && ReliefOn();
@@ -150,6 +154,15 @@ void Post_Relief(float depth, float gloss, float wet) {
   if (on) {
     const float numbers[16] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
     g_device->SetPixelShaderConstantF(0, numbers, 4);
+  }
+  if (on && g_fastRelief) {
+    DWORD fog = 0, color = 0, start = 0, end = 0;
+    g_device->GetRenderState(D3DRS_FOGENABLE, &fog);
+    g_device->GetRenderState(D3DRS_FOGCOLOR, &color);
+    g_device->GetRenderState(D3DRS_FOGSTART, &start);
+    g_device->GetRenderState(D3DRS_FOGEND, &end);
+    const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end };
+    g_device->SetPixelShaderConstantF(60, numbers, 2);
   }
   if (on == was) return;
   if (on) {
@@ -187,11 +200,12 @@ static void DropTextures() {
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
   Grass_Drop();
+  Profile_Drop();
 }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
@@ -244,6 +258,7 @@ static void FindDevice() {
     if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }
   }
   Log("Direct3D 9 is in %s, second device: %08lX", name.c_str(), hr);
+  g_fastRelief = _strnicmp(name.c_str(), "dxvk", 4) == 0 && GetEnvironmentVariableA("ZVISUALS_SLOW", nullptr, 0) == 0;
   Drop(device);
   Drop(d3d);
   DestroyWindow(window);
@@ -309,6 +324,7 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_smooth, nullptr))) return Fail("picture with smooth edges", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_bottom, nullptr))) return Fail("ground under water", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &g_ground, nullptr))) return Fail("distances", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
@@ -410,6 +426,8 @@ struct Session {
     Pass(g_ps[shader], from, target, 0, 0);
   }
 };
+// the picture of a texture. Its texture keeps it alive
+static IDirect3DSurface9* Top(IDirect3DTexture9* t) { IDirect3DSurface9* s = nullptr; if (SUCCEEDED(t->GetSurfaceLevel(0, &s))) s->Release(); return s; }
 static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, float stepX = 0, float stepY = 0) {
   IDirect3DSurface9* s = nullptr;
   if (FAILED(to->GetSurfaceLevel(0, &s))) return;
@@ -420,7 +438,7 @@ static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, f
 static void MakeHeights() {
   g_picture++;
   static size_t turn = 0;
-  if (g_wanted.empty() && !g_heights.empty()) {
+  if (g_picture % 12 == 0 && g_wanted.empty() && !g_heights.empty()) {
     // once more for one of them, and away with what has not been seen for long
     auto it = g_heights.begin();
     std::advance(it, turn++ % g_heights.size());
@@ -459,9 +477,12 @@ static bool Ready() {
 
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
+  Profile_Mark("world");
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
+  Profile_Mark("session");
   MakeHeights();
+  Profile_Mark("heights");
   // shadows of the sun. A very low one is taken a little higher, or they would be endless
   float numbers[7][4] = {};
   const float way[3] = { g_sunWay[0], std::max(g_sunWay[1], 0.13f), g_sunWay[2] }, l = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), high[3] = { way[0] / l, way[1] / l, way[2] / l };
@@ -484,18 +505,28 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetPixelShaderConstantF(41, numbers[0], 7);
   g_device->SetTexture(2, g_depth);
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
-  PassTo(CORNER, g_copy, g_corner[0]);
+  Profile_Mark("shadow maps");
+  if (g_set.corners > 0 || g_set.bounce > 0) {
+  PassTo(HALF, g_copy, g_half);
+  PassTo(CORNER, g_half, g_corner[0]);
+  Profile_Mark("corner");
   PassTo(CORNERBLUR, g_corner[0], g_corner[1], 1, 0);
   PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 1);
   // once more with wider steps, for the noise in the reflected light
   PassTo(CORNERBLUR, g_corner[0], g_corner[1], 2, 0);
   PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 2);
+  }
+  // no shade: white
+  else g_device->ColorFill(Top(g_corner[0]), nullptr, D3DCOLOR_ARGB(255, 0, 0, 0));
+  Profile_Mark("corner blur");
   g_device->SetTexture(3, g_corner[0]);
   // wet ground mirrors what is around it
   if (place.weather[1] > 0) { PassTo(GROUND, g_copy, g_ground); g_device->SetTexture(4, g_ground); }
   if (place.clouds[0] > 0) { PassTo(CLOUD, g_copy, g_clouds); g_device->SetTexture(1, g_clouds); }
+  Profile_Mark("clouds");
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
+  Profile_Mark("early");
   for (int i = 6; i < 9; i++) g_device->SetTexture(i, nullptr);
   // grass last: it takes the finished color of the ground
   if (g_set.grass > 0 && place.rain[3] > 0.02f && !Post_ShowShade() && Grass_Near(g_device, place)) {
@@ -521,6 +552,8 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 
+void Post_Begin() { if (!g_is11) Profile_Start(g_device); }
+
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
 
 // ================================================================ water
@@ -542,12 +575,14 @@ bool Post_WaterBegin(const View& eye) {
     g_device->SetTexture(2, g_depth);
     PassTo(GROUND, g_copy, g_ground);
   }
+  Profile_Mark("water copy");
   g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_wantedWrite);
   g_leaveDepth = true;
   Hook_SetState(g_device, D3DRS_ZWRITEENABLE, TRUE);
   return true;
 }
 void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
+  Profile_Mark("water polygons");
   g_leaveDepth = false;
   Hook_SetState(g_device, D3DRS_ZWRITEENABLE, g_wantedWrite);
   Session s(eye, sun, place);
@@ -556,6 +591,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetTexture(4, g_ground);
   g_device->SetTexture(5, g_bottom);
   s.Finish(WATER, g_copy);
+  Profile_Mark("water");
 }
 
 void Post_Late(const View& eye, const Sun& sun, const Place& place) {
@@ -565,12 +601,15 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   if (Post_ShowShade()) return;
   Sun seen = sun;
   if (!g_depthSurface) seen.rays = 0;
+  Profile_Mark("smoke etc.");
   Session s(eye, seen, place);
   if (!s.ready) return;
   if (!s.deep && (seen.rays > 0 || place.weather[2] > 0)) return;
   if (s.deep) g_device->SetTexture(2, g_depth);
+  Profile_Mark("late session");
   IDirect3DTexture9* picture = g_copy;
   if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
+  Profile_Mark("edges");
   PassTo(SMALL, picture, g_small[0]);
   for (float step : { 1.0f, 2.0f, 3.0f }) {
     PassTo(BLUR, g_small[0], g_small[1], step, 0);
@@ -582,8 +621,10 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     PassTo(RAY, g_corner[1], g_corner[0], 0.12f, 1);
     g_device->SetTexture(3, g_corner[0]);
   }
+  Profile_Mark("glow, rays");
   g_device->SetTexture(1, g_small[0]);
   s.Finish(FINAL, picture);
+  Profile_Mark("final");
 }
 
 bool Post_ShowShade() { static const bool show = GetEnvironmentVariableA("ZVISUALS_SHADE", nullptr, 0) > 0; return show; }

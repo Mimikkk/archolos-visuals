@@ -18,7 +18,7 @@ float4 SunPlace : register(c5);
 float4 SunColor : register(c6);
 // the direction to it, seen from the camera
 float4 SunWay : register(c7);
-// strength of the lamps, strength of the light that is thrown back
+// strength of the lamps, strength of the light that is thrown back, how many lamps
 float4 Light : register(c8);
 // place seen from the camera, range
 float4 Lamp[12] : register(c9);
@@ -161,12 +161,15 @@ float3 Surface(float2 t, float2 px, float z, float3 p) {
   return dot(n, p) > 0 ? -n : n;
 }
 
+// half size: color, a: distance. The shade in corners looks at 24 places, and small ones close to each other are read much faster
+float4 PS_Half(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return float4(tex2Dlod(Picture, float4(t, 0, 0)).rgb, Sky(d) ? 60000 : min(Far(d), 60000)); }
+
 // Half size, smoothed afterwards. Alpha: how much light reaches a place, in two sizes: close, where things stand on the ground (contact
 // shadow), and wide, in corners and under tables (ambient occlusion). Color: light that the surroundings throw back (global illumination)
 float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
-  float d = Raw(t);
-  if (Sky(d)) return float4(0, 0, 0, 1);
-  float z = Far(d);
+  float d = Raw(t), z = Far(d);
+  // the sky, and what the fog hides
+  [branch] if (Sky(d) || saturate(1.6 - z / 6000) * Clear(z) <= 0.002) return float4(0, 0, 0, 1);
   float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
   float2 flat_ = float2(View.w / View.z, 1);
   float turn = frac(52.9829189 * frac(dot(t / Pixel.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
@@ -177,7 +180,7 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
     sincos(turn + i * 2.3999632, s, c);
     // 30 cm around the place
     float2 q = t + float2(c, s) * flat_ * min(30 / (z * View.w * 2), 0.06) * ((i + 0.7) / 10);
-    float3 v = Place(q, Far(Raw(q))) - p;
+    float3 v = Place(q, tex2Dlod(Picture, float4(q, 0, 0)).a) - p;
     float l = max(length(v), 0.01);
     close += saturate(dot(v, n) / l - 0.08 - 0.4 / l) * saturate(1.4 - l / 32);
   }
@@ -187,14 +190,13 @@ float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
     // up to three meters
     float r = sqrt((j + 0.6) / 14);
     float2 q = t + float2(c, s) * flat_ * min(300 / (z * View.w * 2), 0.28) * r * r;
-    float dq = Raw(q);
-    float3 v = Place(q, Far(dq)) - p;
+    float4 there = tex2Dlod(Picture, float4(q, 0, 0));
+    float3 v = Place(q, there.a) - p;
     float l = max(length(v), 0.01);
     float facing = saturate(dot(v, n) / l - 0.06);
     wide += facing * saturate(1.25 - l / 130);
     // what is seen from here sends its color
-    float3 light = tex2Dlod(Picture, float4(q, 0, 0)).rgb;
-    back += Sky(dq) ? 0 : light * light * facing * saturate(1.15 - l / 340);
+    back += there.a > 59000 ? 0 : there.rgb * there.rgb * facing * saturate(1.15 - l / 340);
   }
   // far away the fog takes over
   float seen = saturate(1.6 - z / 6000) * Clear(z);
@@ -277,11 +279,17 @@ float Puffs(float2 p, float y) {
 }
 float Thick(float2 p, float h, float cover) {
   // flat below, round above, and fraying out where it gets thin
-  float d = Puffs(p, h * 0.42) - cover - h * h * 0.30 - 0.10 * saturate(0.12 - h) / 0.12;
-  return saturate(d * 3.6);
+  float need = cover + h * h * 0.30 + 0.10 * saturate(0.12 - h) / 0.12, d = Noise(p) * 0.50;
+  // even with everything that the finer layers could add there is no cloud here
+  [branch] if (d + 0.50 <= need) return 0;
+  float y = h * 0.42;
+  d += Noise3(p * 2.13 + 7.1, y * 2.13) * 0.27;
+  [branch] if (d + 0.23 <= need) return 0;
+  d += Noise3(p * 4.7 + 3.7, y * 4.7) * 0.15 + Noise3(p * 10.3 + 1.3, y * 10.3) * 0.08;
+  return saturate((d - need) * 3.6);
 }
 float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
-  if (!Sky(Raw(t)) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2))) return 0;
+  [branch] if (!Sky(Raw(t)) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2))) return 0;
   float3 way = normalize(ToWorld(Place(t, 1)));
   if (way.y < 0.015) return 0;
   float3 sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
@@ -296,7 +304,7 @@ float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
     float2 p = base + slant * (1.05 + h * 0.26);
     float cover = lerp(lerp(0.60, 0.40, Noise(p * 0.21 + 11)), 0.24, Clouds.y);
     float d = Thick(p, h, cover);
-    if (d > 0.002) {
+    [branch] if (d > 0.002) {
       // how much cloud lies towards the sun
       float2 to = sun.xz / (max(sun.y, 0) + 0.25);
       float dark = Thick(p + to * 0.09, h + 0.12, cover) * 0.9 + Thick(p + to * 0.24, h + 0.30, cover) * 1.1;
@@ -306,6 +314,8 @@ float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
       all += through * a;
       through *= 1 - a;
     }
+    // nothing behind it can be seen any more
+    [branch] if (through < 0.02) break;
   }
   if (all < 0.003) return 0;
   light /= all;
@@ -422,7 +432,7 @@ float Lit(float3 w, float3 n, float2 pixel) {
   float4 a = float4(w + n * 2.5, 1);
   float3 m = float3(dot(ShadowNear[0], a), dot(ShadowNear[1], a), dot(ShadowNear[2], a));
   float rim = max(abs(m.x), abs(m.y)), use = 1 - smoothstep(0.82, 0.97, rim), near = 0, wide = 0;
-  if (use > 0) {
+  [branch] if (use > 0) {
     float2 t = float2(m.x * 0.5 + 0.5, 0.5 - m.y * 0.5) + 0.5 / 2048;
     // how far away is what throws the shadow? The farther, the softer
     float gap = 0, count = 0.001;
@@ -442,7 +452,7 @@ float Lit(float3 w, float3 n, float2 pixel) {
     }
     near /= 20;
   }
-  if (use < 1) {
+  [branch] if (use < 1) {
     float4 b = float4(w + n * 9, 1);
     float3 f = float3(dot(ShadowFar[0], b), dot(ShadowFar[1], b), dot(ShadowFar[2], b));
     float2 t = float2(f.x * 0.5 + 0.5, 0.5 - f.y * 0.5) + 0.5 / 2048;
@@ -459,15 +469,18 @@ float Lit(float3 w, float3 n, float2 pixel) {
 // before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
 float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
-  if (Sky(Raw(t))) {
+  float d0 = Raw(t);
+  bool sky = Sky(d0);
+  // without the clouds of the game the sky is even already
+  [branch] if (sky && Clouds.x <= 0) {
     float3 even = SoftSky(t, c), star = max(c - even, 0);
     c = lerp(c, even, saturate(0.85 * More.z));
     // smoothing takes the stars away. At night they come back, brighter than before
     c += star * 2.2 * saturate(More.z) * (1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b))));
   }
-  if (Sky(Raw(t)) && Clouds.x > 0) {
+  [branch] if (sky && Clouds.x > 0) {
     float night = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b)));
-    if (night > 0) {
+    [branch] if (night > 0) {
       float3 way = normalize(ToWorld(Place(t, 1)));
       float high = saturate(way.y);
       // darker above
@@ -476,46 +489,47 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     }
     // a cloud is no thing: it is as bright as the light that comes through it
     float2 e = Pixel.xy * 1.5;
-    float4 cloud = (tex2D(Soft, t) * 2 + tex2D(Soft, t + e) + tex2D(Soft, t - e) + tex2D(Soft, t + float2(e.x, -e.y)) + tex2D(Soft, t + float2(-e.x, e.y))) / 6;
+    float4 cloud = (tex2Dlod(Soft, float4(t, 0, 0)) * 2 + tex2Dlod(Soft, float4(t + e, 0, 0)) + tex2Dlod(Soft, float4(t - e, 0, 0)) + tex2Dlod(Soft, float4(t + float2(e.x, -e.y), 0, 0)) + tex2Dlod(Soft, float4(t + float2(-e.x, e.y), 0, 0))) / 6;
     c = c * (1 - cloud.a) + cloud.rgb;
   }
-  if (!Sky(Raw(t))) {
+  [branch] if (!sky) {
     // shade, but not on what shines by itself
     float4 corner = tex2D(Corner, t);
     float bright = max(c.r, max(c.g, c.b)), shade = lerp(1, corner.a, saturate(More.w * (1 - 0.7 * smoothstep(0.6, 0.95, bright))));
-    float d = Raw(t), z = Far(d);
-    float3 p = Place(t, z);
+    float z = Far(d0), clear = Clear(z);
+    float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p), wn = ToWorld(n), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
     // the color of the thing itself is not known. A brightened picture is near enough
     float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
     c *= shade;
-    float cloudy = Rain.y > 0 ? CloudShade(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w)) * Rain.y : 0;
-    c *= lerp(1, float3(0.60, 0.64, 0.72), cloudy * Clear(z));
-    if (ShadowSet.x > 0) {
+    float cloudy = 0;
+    [branch] if (Rain.y > 0 && clear > 0) cloudy = CloudShade(w) * Rain.y;
+    c *= lerp(1, float3(0.60, 0.64, 0.72), cloudy * clear);
+    [branch] if (ShadowSet.x > 0 && clear > 0) {
       // what is dark already has its shadow painted on
       float free = saturate(0.30 + dot(c, kLight) * 3.4);
-      float3 n = ToWorld(Surface(t, Pixel.xy, z, p));
-      float sun = Lit(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), n, t / Pixel.xy);
+      float facing = dot(wn, normalize(ToWorld(SunWay.xyz)));
+      // what is turned away from the sun needs no look at the map
+      float sun = 0.4;
+      [branch] if (facing > -0.10) sun = Lit(w, wn, t / Pixel.xy);
       // what is turned away from the sun gets none anyway
-      float facing = dot(n, normalize(ToWorld(SunWay.xyz)));
       sun = min(sun, smoothstep(-0.10, 0.25, facing) * 0.6 + 0.4);
-      c *= lerp(1, float3(0.46, 0.50, 0.60), (1 - sun) * free * saturate(ShadowSet.x) * (1 - 0.7 * cloudy) * Clear(z));
+      c *= lerp(1, float3(0.46, 0.50, 0.60), (1 - sun) * free * saturate(ShadowSet.x) * (1 - 0.7 * cloudy) * clear);
       // and what is in the sun gets a little more of it, so that the picture does not get darker as a whole
-      c *= 1 + 0.16 * sun * saturate(facing) * saturate(ShadowSet.x) * SunColor.rgb * (1 - cloudy) * Clear(z);
+      c *= 1 + 0.16 * sun * saturate(facing) * saturate(ShadowSet.x) * SunColor.rgb * (1 - cloudy) * clear;
     }
     // lightning
-    c *= 1 + Rain.x * Rain.w * 1.6 * Clear(z);
+    c *= 1 + Rain.x * Rain.w * 1.6 * clear;
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
 
     // rain: what looks up gets dark and shines, most of all in puddles
-    if (Weather.y > 0) {
-      float3 n = Surface(t, Pixel.xy, z, p), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
-      float flat_ = smoothstep(0.75, 0.97, ToWorld(n).y), pool = smoothstep(0.50, 0.68, Noise(w.xz / 170) * 0.7 + Noise(w.xz / 47) * 0.3);
-      float wet = Weather.y * flat_ * saturate(1.3 - z / 4500) * Clear(z);
+    [branch] if (Weather.y > 0) {
+      float flat_ = smoothstep(0.75, 0.97, wn.y), pool = smoothstep(0.50, 0.68, Noise(w.xz / 170) * 0.7 + Noise(w.xz / 47) * 0.3);
+      float wet = Weather.y * flat_ * saturate(1.3 - z / 4500) * clear;
       c *= 1 - 0.30 * wet;
-      if (Rain.z > 0 && z < 900) n = normalize(n + FromWorld(float3(1, 0, 0)) * Rings(w.xz).x * 0.10 * pool + FromWorld(float3(0, 0, 1)) * Rings(w.xz).y * 0.10 * pool);
+      if (Rain.z > 0 && z < 900) { float2 g = Rings(w.xz) * 0.10 * pool; n = normalize(n + FromWorld(float3(g.x, 0, g.y))); }
       float3 way = reflect(normalize(p), n);
       float grazing = pow(1 - saturate(dot(-normalize(p), n)), 3);
-      if (wet > 0.05) {
+      [branch] if (wet > 0.05) {
         float4 seen = Mirror(p + n * 2, way, 12);
         float3 shine = lerp(Above.rgb * 0.55, seen.rgb, saturate(seen.a));
         c = lerp(c, shine, wet * lerp(0.05, 0.55, pool) * lerp(0.35, 1, grazing));
@@ -523,9 +537,10 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     }
 
     // torches and fires, for each pixel
-    if (Light.x > 0) {
-      float3 n = Surface(t, Pixel.xy, z, p), sum = 0;
+    [branch] if (Light.x > 0 && Light.z > 0 && clear > 0) {
+      float3 sum = 0;
       for (int i = 0; i < 12; i++) {
+        [branch] if (i >= Light.z) break;
         float3 v = Lamp[i].xyz - p;
         float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
         sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1)));
@@ -533,14 +548,13 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       // at night everything looks blue, but it is not: a fire shows the real color
       float night = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b)));
       self = lerp(self, max(self.r, max(self.g, self.b)) * float3(1, 0.96, 0.9), 0.65 * night * saturate((self.b - self.r) * 4));
-      float3 lit = self * sum * Clear(z) * Light.x * lerp(1, shade, 0.6);
+      float3 lit = self * sum * clear * Light.x * lerp(1, shade, 0.6);
       c = 1 - (1 - saturate(c)) * (1 - saturate(lit));
     }
   }
   // mist lies low, thicker with distance, and moves slowly
-  if (Weather.x > 0) {
-    float d = Raw(t);
-    float3 p = Place(t, Sky(d) ? 9000 : min(Far(d), 9000));
+  [branch] if (Weather.x > 0) {
+    float3 p = Place(t, sky ? 9000 : min(Far(d0), 9000));
     float3 w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
     float low = exp(-max(w.y - Weather.w, 0) / 320);
     float drift = 0.65 + 0.7 * Noise(w.xz / 900 + Above.w * 0.03) * Noise(w.xz / 310 - Above.w * 0.05);
@@ -552,11 +566,10 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 
   // the air between here and there takes the color of the sun, most of all when looking towards it
   if (SunColor.w > 0) {
-    float d = Raw(t);
     float3 way = normalize(Place(t, 1));
     float towards = saturate(dot(way, SunWay.xyz));
     float wide = pow(towards, 4), close = pow(towards, 24);
-    float air = Sky(d) ? 0.50 : 1 - exp(-max(Far(d) - 300, 0) / 16000);
+    float air = sky ? 0.50 : 1 - exp(-max(Far(d0) - 300, 0) / 16000);
     float much = saturate(air * (0.24 * wide + 0.30 * close) * SunColor.w);
     c = 1 - (1 - saturate(c)) * (1 - SunColor.rgb * much);
   }
@@ -698,7 +711,7 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 #define ReliefLamp More
 // which way is up, seen from the camera
 #define ReliefUp View
-float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
+float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast) {
   float2 ux = ddx(uv), uy = ddy(uv);
   float3 px = ddx(p), py = ddy(p), n = cross(px, py);
   n = normalize(n);
@@ -711,6 +724,23 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
   float away = length(p);
   float3 v = p / away;
   float into = max(-dot(v, n), 0.30), steep = saturate(1.25 - abs(dot(n, ReliefUp.xyz)) * 1.6), most_ = Relief.x * (1 + 1.0 * steep * saturate(Relief.x * 0.4)), deep = most_ * saturate((1 - away / (Relief.y * (1 + steep))) * 2);
+  if (fast) {
+    // most of the picture is too far away for depth: the plain texture and a little gloss
+    [branch] if (deep <= 0.001) {
+      float4 c = tex2Dgrad(Picture, uv, ux, uy);
+      float r = tex2Dgrad(Soft, uv, ux, uy).r;
+      n = dot(round_, round_) > 0.25 ? normalize(round_) : n;
+      float3 toLamp = ReliefLamp.xyz - p;
+      float far_ = length(toLamp), lamp = saturate(1 - far_ / ReliefLamp.w);
+      toLamp /= max(far_, 1);
+      float most = max(c.r, max(c.g, c.b)), grey = saturate(1 - (most - min(c.r, min(c.g, c.b))) / max(most, 0.05) * 3.2);
+      float gloss = Relief.z * (0.04 + 0.60 * grey * saturate(most * 2.4 - 0.45) * saturate(r * 1.6 - 0.3)) + Relief.w * 0.45;
+      float shine = pow(saturate(dot(n, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(n, normalize(toLamp - v))), 22) * lamp * 1.5;
+      c.rgb = c.rgb * light.rgb + light.rgb * shine * gloss * (0.35 + 0.65 * r);
+      c.a *= light.a;
+      return c;
+    }
+  }
   float3 along = (v + n * dot(-v, n)) / into;
   float2 slide = float2(dot(gu, along), dot(gv, along)) * deep;
 
@@ -728,6 +758,7 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
     before = max(level - h, 0);
     level -= 1.0 / STEPS;
     q += qs;
+    if (fast) { [branch] if (open < 0.5) break; }
   }
   best = lerp(best, q, open);
   float4 c = tex2Dgrad(Picture, best, ux, uy), r = tex2Dgrad(Soft, best, ux, uy);
@@ -764,6 +795,15 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
   c.rgb *= light.rgb * clamp(1 + change, 0.55, 1.45) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.55);
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r);
   c.a *= light.a;
+  return c;
+}
+float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR { return ReliefColor(light, uv, p, round_, false); }
+// The same with real branches. That kind of shader has to add the fog by itself. rgb: its color, a: is there any. Then: begin, end
+float4 FogColor : register(c60);
+float4 FogRange : register(c61);
+float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
+  float4 c = ReliefColor(light, uv, p, round_, true);
+  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate((p.z - FogRange.x) / (FogRange.y - FogRange.x)));
   return c;
 }
 

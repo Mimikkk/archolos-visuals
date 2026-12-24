@@ -55,6 +55,8 @@ namespace Gothic_II_Addon {
   void Post_Person(bool on, const Place* place);
   // the light for it, seen from the camera: direction to the sun with its strength, place of the nearest lamp with its range
   void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]);
+  // for tests: a picture begins
+  void Post_Begin();
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
   bool Post_WaterBegin(const View& view);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
