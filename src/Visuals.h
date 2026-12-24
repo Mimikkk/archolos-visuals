@@ -1,0 +1,28 @@
+#pragma once
+
+// Windows.h defines them as macros
+#undef min
+#undef max
+
+namespace Gothic_II_Addon {
+  // Gothic.ini, section [VISUALS]. 1 = as intended
+  struct Settings {
+    bool on = true;
+    float night = 1;
+    // the shader over the picture
+    bool shader = true;
+    float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
+    // the last two need a depth map
+    float edges = 1, corners = 1, sky = 1;
+  };
+  extern Settings g_set;
+
+  void Log(const char* format, ...);
+
+  // Post.cpp: change the picture that has been drawn so far
+  struct View { float nearest, farthest, halfWidth, halfHeight; };
+  // before water and everything else that can be seen through
+  void Post_Early(const View& view);
+  // when the whole world has been drawn
+  void Post_Late(const View& view);
+}

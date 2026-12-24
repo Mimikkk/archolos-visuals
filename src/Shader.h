@@ -1,0 +1,189 @@
+// The shader over the picture (Direct3D 9, shader model 3). A file System\zVisuals.hlsl replaces it, for experiments.
+#pragma once
+
+static const char kShader[] = R"HLSL(
+// x, y: size of one pixel of the texture that is read; z, w: direction of the blur
+float4 Pixel : register(c0);
+// shadows, clarity, sharpness, colors
+float4 Amount : register(c1);
+// glow, time, soft sky, shade in corners (0 without a depth map)
+float4 More : register(c2);
+// near, far, half width and half height of the view at distance 1
+float4 View : register(c3);
+sampler Depth : register(s2);
+sampler Corner : register(s3);
+sampler Picture : register(s0);
+sampler Soft : register(s1);
+
+static const float3 kLight = float3(0.299, 0.587, 0.114);
+
+void VS(float4 p : POSITION, float2 t : TEXCOORD0, out float4 op : POSITION, out float2 ot : TEXCOORD0) { op = p; ot = t; }
+
+// a quarter of the size. Alpha: what is bright enough to glow
+float4 PS_Small(float2 t : TEXCOORD0) : COLOR {
+  float3 c = tex2D(Picture, t + Pixel.xy * float2(-1, -1)).rgb + tex2D(Picture, t + Pixel.xy * float2(1, -1)).rgb
+           + tex2D(Picture, t + Pixel.xy * float2(-1, 1)).rgb + tex2D(Picture, t + Pixel.xy * float2(1, 1)).rgb;
+  c *= 0.25;
+  return float4(c, saturate((max(c.r, max(c.g, c.b)) - 0.60) * 2.2));
+}
+
+float4 PS_Blur(float2 t : TEXCOORD0) : COLOR {
+  static const float w[5] = { 0.1964826, 0.2969069, 0.0944704, 0.0103814, 0.0 };
+  static const float o[5] = { 0.0, 1.4117647, 3.2941176, 5.1764706, 0.0 };
+  float2 d = Pixel.xy * Pixel.zw;
+  float4 c = tex2D(Picture, t) * w[0];
+  for (int i = 1; i < 4; i++) c += (tex2D(Picture, t + d * o[i]) + tex2D(Picture, t - d * o[i])) * w[i];
+  return c;
+}
+
+// distance in cm. The sky has none: it is drawn without depth
+float Far(float d) { return View.x * View.y / max(View.y - d * (View.y - View.x), 0.0001); }
+float Raw(float2 t) { return tex2Dlod(Depth, float4(t, 0, 0)).r; }
+bool Sky(float d) { return d >= 0.99999; }
+float3 Place(float2 t, float z) { return float3((t.x * 2 - 1) * View.z, (1 - t.y * 2) * View.w, 1) * z; }
+
+// ambient occlusion: how much of the space above a place is taken by something else. Half size, smoothed afterwards
+float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
+  float d = Raw(t);
+  if (Sky(d)) return 1;
+  float z = Far(d);
+  float3 p = Place(t, z);
+  // the surface, from the nearer neighbour on each side, so that edges do not bend it
+  float2 px = Pixel.xy;
+  float zl = Far(Raw(t - float2(px.x, 0))), zr = Far(Raw(t + float2(px.x, 0))), zu = Far(Raw(t - float2(0, px.y))), zd = Far(Raw(t + float2(0, px.y)));
+  float3 dx = abs(zr - z) < abs(z - zl) ? Place(t + float2(px.x, 0), zr) - p : p - Place(t - float2(px.x, 0), zl);
+  float3 dy = abs(zd - z) < abs(z - zu) ? Place(t + float2(0, px.y), zd) - p : p - Place(t - float2(0, px.y), zu);
+  float3 n = normalize(cross(dx, dy));
+  if (dot(n, p) > 0) n = -n;
+
+  // 70 cm around the place, but never more than a tenth of the screen
+  const float reach = 70;
+  float size = min(reach / (z * View.w * 2), 0.10);
+  float turn = frac(52.9829189 * frac(dot(t / px, float2(0.06711056, 0.00583715)))) * 6.2831853;
+  float sum = 0;
+  for (int i = 0; i < 12; i++) {
+    float s, c;
+    sincos(turn + i * 2.3999632, s, c);
+    float2 q = t + float2(c * View.w / View.z, s) * size * sqrt((i + 0.6) / 12);
+    float3 v = Place(q, Far(Raw(q))) - p;
+    float l = max(length(v), 0.01);
+    sum += saturate(dot(v, n) / l - 0.12 - 1.5 / l) * saturate(1 - l / (reach * 1.6));
+  }
+  // far away the fog takes over
+  float shade = saturate(sum / 12 * 2.6) * saturate(1.5 - z / 5000);
+  return float4((1 - shade).xxx, saturate(z / 10000));
+}
+
+// smooths the shade along one direction, but not across edges
+float4 PS_CornerBlur(float2 t : TEXCOORD0) : COLOR {
+  float4 m = tex2D(Picture, t);
+  float sum = m.r, all = 1;
+  for (int i = -4; i <= 4; i++) {
+    float4 c = tex2Dlod(Picture, float4(t + Pixel.xy * Pixel.zw * i, 0, 0));
+    float w = i == 0 ? 0 : exp(-i * i / 9.0) * saturate(1 - abs(c.a - m.a) * 10000 / (30 + m.a * 400));
+    sum += c.r * w;
+    all += w;
+  }
+  return float4((sum / all).xxx, m.a);
+}
+
+// Edges: along an edge the picture is mixed with the neighbour on the side that differs more (after FXAA by Timothy Lottes)
+float Lum(float2 t) { return dot(tex2Dlod(Picture, float4(t, 0, 0)).rgb, kLight); }
+float4 PS_Edges(float2 t : TEXCOORD0) : COLOR {
+  float2 px = Pixel.xy;
+  float3 middle = tex2D(Picture, t).rgb;
+  float m = dot(middle, kLight);
+  float n = Lum(t - float2(0, px.y)), s = Lum(t + float2(0, px.y)), w = Lum(t - float2(px.x, 0)), e = Lum(t + float2(px.x, 0));
+  float hi = max(m, max(max(n, s), max(w, e))), lo = min(m, min(min(n, s), min(w, e))), range = hi - lo;
+  if (range < max(0.024, hi * 0.11)) return float4(middle, 1);
+  float nw = Lum(t - px), se = Lum(t + px), ne = Lum(t + float2(px.x, -px.y)), sw = Lum(t + float2(-px.x, px.y));
+  bool flat_ = abs(nw + sw - 2 * w) + 2 * abs(n + s - 2 * m) + abs(ne + se - 2 * e) >= abs(nw + ne - 2 * n) + 2 * abs(w + e - 2 * m) + abs(sw + se - 2 * s);
+  float one = flat_ ? n : w, two = flat_ ? s : e, step = flat_ ? px.y : px.x;
+  float g1 = abs(one - m), g2 = abs(two - m), g = max(g1, g2) * 0.25, side;
+  if (g1 >= g2) { step = -step; side = (one + m) * 0.5; } else side = (two + m) * 0.5;
+  float2 start = t + (flat_ ? float2(0, step * 0.5) : float2(step * 0.5, 0)), along = flat_ ? float2(px.x, 0) : float2(0, px.y);
+  // to both ends of the edge
+  float2 a = start, b = start;
+  float da = 0, db = 0;
+  bool ea = false, eb = false;
+  static const float stride[8] = { 1, 1, 1.5, 2, 2, 3, 4, 8 };
+  for (int i = 0; i < 8; i++) {
+    if (!ea) { a -= along * stride[i]; da = Lum(a) - side; ea = abs(da) >= g; }
+    if (!eb) { b += along * stride[i]; db = Lum(b) - side; eb = abs(db) >= g; }
+  }
+  float la = flat_ ? t.x - a.x : t.y - a.y, lb = flat_ ? b.x - t.x : b.y - t.y;
+  bool nearA = la < lb;
+  float shift = ((nearA ? da : db) < 0) != (m - side < 0) ? 0.5 - min(la, lb) / (la + lb) : 0;
+  // single pixels and thin things
+  float around = abs((2 * (n + s + w + e) + nw + ne + sw + se) / 12 - m) / range;
+  around = smoothstep(0, 1, saturate(around));
+  shift = max(shift, around * around * 0.65);
+  return float4(tex2D(Picture, t + (flat_ ? float2(0, step) : float2(step, 0)) * shift).rgb, 1);
+}
+
+// the sky alone, softened: only neighbours that are sky as well count
+float3 SoftSky(float2 t, float3 c) {
+  float3 sum = c;
+  float all = 1;
+  for (int i = 1; i < 16; i++) {
+    float s, k;
+    sincos(i * 2.3999632, s, k);
+    float2 q = t + float2(k, s) * sqrt(i / 16.0) * Pixel.xy * 11;
+    float w = Sky(Raw(q)) ? 1 : 0;
+    sum += tex2Dlod(Picture, float4(q, 0, 0)).rgb * w;
+    all += w;
+  }
+  return sum / all;
+}
+
+// before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
+float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
+  float3 c = tex2D(Picture, t).rgb;
+  if (Sky(Raw(t))) c = lerp(c, SoftSky(t, c), saturate(0.85 * More.z));
+  // shade in corners, but not on what shines by itself
+  else c *= lerp(1, tex2D(Corner, t).r, 0.75 * More.w * (1 - 0.7 * smoothstep(0.6, 0.95, max(c.r, max(c.g, c.b)))));
+  return float4(c, 1);
+}
+
+float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
+  float3 c = tex2D(Picture, t).rgb;
+  float4 soft = tex2D(Soft, t);
+
+  // sharpness: never beyond the neighbours, so that edges get no bright seams
+  float3 a = tex2D(Picture, t + float2(Pixel.x, 0)).rgb, b = tex2D(Picture, t - float2(Pixel.x, 0)).rgb;
+  float3 d = tex2D(Picture, t + float2(0, Pixel.y)).rgb, e = tex2D(Picture, t - float2(0, Pixel.y)).rgb;
+  float3 lo = min(c, min(min(a, b), min(d, e))), hi = max(c, max(max(a, b), max(d, e)));
+  c = clamp(c + (c * 4 - a - b - d - e) * 0.11 * Amount.z, lo, hi);
+
+  // shadows: dark areas get lighter as a whole, bright ones stay. What counts is the surrounding, so contrast inside of them remains
+  float light = dot(c, kLight), around = max(dot(soft.rgb, kLight), 0.004);
+  // near a strong edge the surrounding means little: half of it is something else. This keeps bright seams away from dark things
+  around = lerp(around, max(light, 0.004), saturate(abs(light - around) * 3.5 - 0.15) * 0.8);
+  float lifted = lerp(pow(around, 1 - 0.17 * Amount.x), around, smoothstep(0.0, 0.50, around));
+  // almost black stays almost black: there is nothing to see but noise
+  float gain = lerp(1, min(lifted / around, 1 + 0.6 * Amount.x), smoothstep(0.004, 0.035, around));
+
+  // clarity: more difference between a thing and its surrounding
+  float detail = light - around;
+  float wanted = around * gain + detail * gain * (1 + 0.30 * Amount.y * saturate(1 - abs(detail) * 5));
+  c *= clamp(wanted / max(light, 0.004), 0.5, 3.0);
+
+  // colors: pale ones gain more than strong ones
+  float grey = dot(c, kLight), strong = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+  c = max(lerp(grey.xxx, c, 1 + 0.26 * Amount.w * (1 - saturate(strong * 1.3))), 0);
+
+  // depth: a soft S curve that only works where there is daylight, warm lights and cool shadows
+  float day = smoothstep(0.10, 0.45, around);
+  c = lerp(c, c * c * (3 - 2 * c), 0.24 * day * Amount.w);
+  float tone = dot(saturate(c), kLight);
+  c *= lerp(float3(0.975, 0.995, 1.035), float3(1.030, 1.005, 0.955), smoothstep(0.15, 0.75, tone)) * 0.9 * Amount.w * day + (1 - 0.9 * Amount.w * day);
+
+  // glow around light, brighter without burning out
+  float3 glow = soft.rgb * soft.a * 0.38 * More.x;
+  c = 1 - (1 - saturate(c)) * (1 - saturate(glow));
+
+  // a little noise, less than one step of color, hides stripes in dark skies and fog
+  float n = frac(52.9829189 * frac(dot(t / Pixel.xy + More.y * 5.588238, float2(0.06711056, 0.00583715))));
+  return float4(c + (n - 0.5) / 255, 1);
+}
+)HLSL";

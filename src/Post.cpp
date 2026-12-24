@@ -1,0 +1,279 @@
+// The shader over the world. Gothic draws with Direct3D 7, and most renderers of today translate that to Direct3D 9. This finds that
+// device, copies the picture that has been drawn so far and draws it back through the shader. The interface comes later and stays as it is.
+//
+// The device is found by its functions: a small second device shows where BeginScene and Reset are, and the first call of the game's
+// device gives it away. Without Direct3D 9 (GD3D11, the original renderer) there is no shader, and the game goes on without it.
+
+#include <Windows.h>
+#include <Union/Hook.h>
+#include <d3d9.h>
+#include <d3dcompiler.h>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <tlhelp32.h>
+#include "Shader.h"
+#include "Visuals.h"
+
+namespace Gothic_II_Addon {
+
+template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
+
+static IDirect3DDevice9* g_device = nullptr;
+static bool g_searched = false, g_broken = false;
+
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {};
+// The depth map. A normal one cannot be read, so the game draws into this one instead of its own
+static IDirect3DTexture9* g_depth = nullptr;
+static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
+static bool g_noDepth = false;
+static IDirect3DVertexShader9* g_vs = nullptr;
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, SHADERS };
+static IDirect3DPixelShader9* g_ps[SHADERS] = {};
+static IDirect3DVertexDeclaration9* g_layout = nullptr;
+static D3DSURFACE_DESC g_size{};
+
+typedef HRESULT(WINAPI* SetDepthFn)(IDirect3DDevice9*, IDirect3DSurface9*);
+static SetDepthFn Hook_SetDepth = nullptr;
+static HRESULT WINAPI SetDepth_h(IDirect3DDevice9* device, IDirect3DSurface9* s) { return Hook_SetDepth(device, s && s == g_gameDepth && g_depthSurface ? g_depthSurface : s); }
+
+static void DropTextures() {
+  if (g_depthSurface && g_device) {
+    IDirect3DSurface9* now = nullptr;
+    g_device->GetDepthStencilSurface(&now);
+    if (now == g_depthSurface) Hook_SetDepth(g_device, g_gameDepth);
+    Drop(now);
+  }
+  Drop(g_depthSurface);
+  Drop(g_depth);
+  Drop(g_gameDepth);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1] }) Drop(*t);
+  g_size = {};
+}
+
+typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
+typedef HRESULT(WINAPI* ResetFn)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
+typedef HRESULT(WINAPI* ResetExFn)(IDirect3DDevice9Ex*, D3DPRESENT_PARAMETERS*, D3DDISPLAYMODEEX*);
+static SceneFn Hook_BeginScene = nullptr;
+static ResetFn Hook_Reset = nullptr;
+static ResetExFn Hook_ResetEx = nullptr;
+
+static HRESULT WINAPI BeginScene_h(IDirect3DDevice9* device) {
+  if (g_device != device) { DropTextures(); Drop(g_vs); Drop(g_layout); for (auto& p : g_ps) Drop(p); g_device = device; }
+  return Hook_BeginScene(device);
+}
+// textures in video memory have to be gone before the device can change its size
+static HRESULT WINAPI Reset_h(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* p) { if (device == g_device) DropTextures(); return Hook_Reset(device, p); }
+static HRESULT WINAPI ResetEx_h(IDirect3DDevice9Ex* device, D3DPRESENT_PARAMETERS* p, D3DDISPLAYMODEEX* m) { if (device == g_device) DropTextures(); return Hook_ResetEx(device, p, m); }
+
+static void FindDevice() {
+  g_searched = true;
+  HMODULE owner = nullptr;
+  std::string name;
+  HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+  MODULEENTRY32 m{ sizeof(m) };
+  // the renderer's own one before the one of Windows
+  for (BOOL ok = Module32First(list, &m); ok; ok = Module32Next(list, &m)) {
+    if (!GetProcAddress(m.hModule, "Direct3DCreate9")) continue;
+    if (!owner || _stricmp(m.szModule, "d3d9.dll") != 0) { owner = m.hModule; name = m.szModule; }
+  }
+  CloseHandle(list);
+  if (!owner) { Log("no Direct3D 9 here: no shader. The light of the nights works anyway"); return; }
+
+  auto create = (IDirect3D9*(WINAPI*)(UINT))GetProcAddress(owner, "Direct3DCreate9");
+  IDirect3D9* d3d = create(D3D_SDK_VERSION);
+  HWND window = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, nullptr, nullptr);
+  D3DPRESENT_PARAMETERS p{};
+  p.Windowed = TRUE; p.SwapEffect = D3DSWAPEFFECT_DISCARD; p.hDeviceWindow = window; p.BackBufferWidth = p.BackBufferHeight = 16; p.BackBufferFormat = D3DFMT_X8R8G8B8;
+  IDirect3DDevice9* device = nullptr;
+  HRESULT hr = d3d ? d3d->CreateDevice(0, D3DDEVTYPE_HAL, window, D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_FPU_PRESERVE | D3DCREATE_NOWINDOWCHANGES, &p, &device) : E_FAIL;
+  if (SUCCEEDED(hr)) {
+    void** f = *(void***)device;
+    auto hook = [](void* at, auto* to) { return *Union::CreateHook(at, to, Union::HookType::Hook_Detours); };
+    Hook_Reset = hook(f[16], &Reset_h);
+    Hook_BeginScene = hook(f[41], &BeginScene_h);
+    Hook_SetDepth = hook(f[39], &SetDepth_h);
+    IDirect3DDevice9Ex* ex = nullptr;
+    if (SUCCEEDED(device->QueryInterface(__uuidof(IDirect3DDevice9Ex), (void**)&ex))) { Hook_ResetEx = hook((*(void***)ex)[132], &ResetEx_h); ex->Release(); }
+  }
+  Log("Direct3D 9 is in %s, second device: %08lX", name.c_str(), hr);
+  Drop(device);
+  Drop(d3d);
+  DestroyWindow(window);
+}
+
+static bool Fail(const char* what, HRESULT hr) {
+  Log("!!! the shader is off: %s (%08lX)", what, hr);
+  g_broken = true;
+  return false;
+}
+
+static bool Compile() {
+  HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
+  auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
+  if (!compile) return Fail("d3dcompiler_47.dll is missing", E_FAIL);
+  char exe[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, exe, MAX_PATH);
+  std::string path = exe, source = kShader;
+  path = path.substr(0, path.find_last_of("/\\") + 1) + "zVisuals.hlsl";
+  std::ifstream file(path, std::ios::binary);
+  if (file) { source.assign(std::istreambuf_iterator<char>(file), {}); Log("shader from %s", path.c_str()); }
+
+  auto build = [&](const char* entry, const char* target, auto make) {
+    ID3DBlob* code = nullptr, * errors = nullptr;
+    HRESULT hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+    if (FAILED(hr)) Log("%s: %s", entry, errors ? (const char*)errors->GetBufferPointer() : "?");
+    else hr = make((const DWORD*)code->GetBufferPointer());
+    Drop(code);
+    Drop(errors);
+    return SUCCEEDED(hr) || Fail(entry, hr);
+  };
+  if (!build("VS", "vs_3_0", [&](const DWORD* c) { return g_device->CreateVertexShader(c, &g_vs); })) return false;
+  for (int i = 0; i < SHADERS; i++) if (!build(kPixelShaders[i], "ps_3_0", [&](const DWORD* c) { return g_device->CreatePixelShader(c, &g_ps[i]); })) return false;
+  const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 16, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
+  const HRESULT hr = g_device->CreateVertexDeclaration(layout, &g_layout);
+  return SUCCEEDED(hr) || Fail("vertex layout", hr);
+}
+
+static bool MakeTextures(const D3DSURFACE_DESC& d) {
+  if (g_copy && d.Width == g_size.Width && d.Height == g_size.Height && d.Format == g_size.Format) return true;
+  DropTextures();
+  HRESULT hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_copy, nullptr);
+  if (FAILED(hr)) return Fail("copy of the picture", hr);
+  if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, d.Format, D3DPOOL_DEFAULT, &g_smooth, nullptr))) return Fail("picture with smooth edges", hr);
+  for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
+  for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
+  g_size = d;
+  Log("picture: %u x %u, format %d, samples %d", d.Width, d.Height, d.Format, d.MultiSampleType);
+  return true;
+}
+
+// draws "from" through a shader over the whole of "to"
+static void Pass(IDirect3DPixelShader9* shader, IDirect3DTexture9* from, IDirect3DSurface9* to, float stepX, float stepY) {
+  D3DSURFACE_DESC in{}, out{};
+  from->GetLevelDesc(0, &in);
+  to->GetDesc(&out);
+  g_device->SetRenderTarget(0, to);
+  const D3DVIEWPORT9 view = { 0, 0, out.Width, out.Height, 0, 1 };
+  g_device->SetViewport(&view);
+  g_device->SetTexture(0, from);
+  g_device->SetPixelShader(shader);
+  const float pixel[4] = { 1.0f / in.Width, 1.0f / in.Height, stepX, stepY };
+  g_device->SetPixelShaderConstantF(0, pixel, 1);
+  // Direct3D 9 counts from the corner of a pixel, textures from its middle
+  const float x = 1.0f / out.Width, y = 1.0f / out.Height;
+  const float quad[4][6] = { { -1 - x, 1 + y, 0, 1, 0, 0 }, { 1 - x, 1 + y, 0, 1, 1, 0 }, { -1 - x, -1 + y, 0, 1, 0, 1 }, { 1 - x, -1 + y, 0, 1, 1, 1 } };
+  g_device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(quad[0]));
+}
+
+// from the next picture on the game draws its depth into a texture. The first picture has none yet
+static bool HaveDepth(IDirect3DSurface9* depth, const D3DSURFACE_DESC& picture) {
+  if (g_noDepth || !depth) return false;
+  if (depth == g_depthSurface) return true;
+  D3DSURFACE_DESC d{};
+  depth->GetDesc(&d);
+  if (g_depth || d.Width != picture.Width || d.Height != picture.Height || d.MultiSampleType != D3DMULTISAMPLE_NONE) return false;
+  const HRESULT hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_DEPTHSTENCIL, (D3DFORMAT)MAKEFOURCC('I', 'N', 'T', 'Z'), D3DPOOL_DEFAULT, &g_depth, nullptr);
+  if (FAILED(hr)) { Log("no depth map (%08lX): no ambient occlusion and no soft sky", hr); g_noDepth = true; return false; }
+  g_depth->GetSurfaceLevel(0, &g_depthSurface);
+  g_gameDepth = depth;
+  g_gameDepth->AddRef();
+  Log("depth map: format %d replaced", d.Format);
+  return false;
+}
+
+// Everything that the shaders change is put back at the end
+struct Session {
+  IDirect3DSurface9* target = nullptr, * depth = nullptr, * copy = nullptr;
+  IDirect3DStateBlock9* before = nullptr;
+  D3DVIEWPORT9 view{};
+  bool ready = false, deep = false, began = false;
+
+  Session(const View& eye) {
+    if (FAILED(g_device->GetRenderTarget(0, &target)) || !target) return;
+    D3DSURFACE_DESC d{};
+    target->GetDesc(&d);
+    if (d.Width < 320 || !MakeTextures(d) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+    g_device->GetDepthStencilSurface(&depth);
+    g_device->GetViewport(&view);
+    g_copy->GetSurfaceLevel(0, &copy);
+    deep = HaveDepth(depth, d);
+    const HRESULT copied = g_device->StretchRect(target, nullptr, copy, nullptr, D3DTEXF_NONE);
+    if (FAILED(copied)) { Fail("StretchRect", copied); return; }
+    ready = true;
+    began = SUCCEEDED(Hook_BeginScene(g_device));
+    g_device->SetDepthStencilSurface(nullptr);
+    const DWORD states[][2] = { { D3DRS_ZENABLE, FALSE }, { D3DRS_ZWRITEENABLE, FALSE }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
+      { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 },
+      { D3DRS_COLORWRITEENABLE, 15 } };
+    for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+    for (int i = 0; i < 4; i++) {
+      const D3DTEXTUREFILTERTYPE filter = i == 2 ? D3DTEXF_POINT : D3DTEXF_LINEAR;
+      g_device->SetSamplerState(i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP); g_device->SetSamplerState(i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+      g_device->SetSamplerState(i, D3DSAMP_MINFILTER, filter); g_device->SetSamplerState(i, D3DSAMP_MAGFILTER, filter);
+      g_device->SetSamplerState(i, D3DSAMP_MIPFILTER, D3DTEXF_NONE); g_device->SetSamplerState(i, D3DSAMP_SRGBTEXTURE, FALSE);
+    }
+    g_device->SetVertexDeclaration(g_layout);
+    g_device->SetVertexShader(g_vs);
+    const float amount[8] = { g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), g_set.sky, g_set.corners };
+    g_device->SetPixelShaderConstantF(1, amount, 2);
+    g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+  }
+  ~Session() {
+    if (ready) {
+      if (began) g_device->EndScene();
+      for (int i = 0; i < 4; i++) g_device->SetTexture(i, nullptr);
+      g_device->SetRenderTarget(0, target);
+    }
+    if (before) { g_device->SetDepthStencilSurface(depth); before->Apply(); g_device->SetViewport(&view); }
+    Drop(before);
+    Drop(copy);
+    Drop(depth);
+    Drop(target);
+  }
+  // the alpha of the game's picture stays as it is
+  void Finish(int shader, IDirect3DTexture9* from) {
+    g_device->SetRenderState(D3DRS_COLORWRITEENABLE, 7);
+    Pass(g_ps[shader], from, target, 0, 0);
+  }
+};
+static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, float stepX = 0, float stepY = 0) {
+  IDirect3DSurface9* s = nullptr;
+  if (FAILED(to->GetSurfaceLevel(0, &s))) return;
+  Pass(g_ps[shader], from, s, stepX, stepY);
+  s->Release();
+}
+static bool Ready() {
+  if (!g_searched) FindDevice();
+  return g_device && !g_broken && (g_vs || Compile());
+}
+
+void Post_Early(const View& eye) {
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0)) return;
+  Session s(eye);
+  if (!s.ready || !s.deep) return;
+  g_device->SetTexture(2, g_depth);
+  PassTo(CORNER, g_corner[1], g_corner[0]);
+  PassTo(CORNERBLUR, g_corner[0], g_corner[1], 1, 0);
+  PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 1);
+  g_device->SetTexture(3, g_corner[0]);
+  s.Finish(EARLY, g_copy);
+}
+
+void Post_Late(const View& eye) {
+  if (!Ready()) return;
+  Session s(eye);
+  if (!s.ready) return;
+  IDirect3DTexture9* picture = g_copy;
+  if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
+  PassTo(SMALL, picture, g_small[0]);
+  for (float step : { 1.0f, 2.0f, 3.0f }) {
+    PassTo(BLUR, g_small[0], g_small[1], step, 0);
+    PassTo(BLUR, g_small[1], g_small[0], 0, step);
+  }
+  g_device->SetTexture(1, g_small[0]);
+  s.Finish(FINAL, picture);
+}
+
+} // namespace Gothic_II_Addon

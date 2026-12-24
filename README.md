@@ -1,0 +1,39 @@
+# archolos-visuals
+
+Union plugin for *The Chronicles of Myrtana: Archolos*: nights in which something can be seen, and a clearer and nicer picture.
+
+**F8 switches everything off and on**, to compare.
+
+## Install
+
+Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, delete the file. Saves do not change.
+
+## Settings
+
+`System\Gothic.ini`, section `[VISUALS]`. The entries appear after the first start. 0 = off, 100 = as intended, up to 200.
+
+| Entry | |
+|---|---|
+| `NightLight` | Cool moonlight outdoors. In the original night red and green are almost gone and shadows are black |
+| `Shadows` | Lifts dark areas as a whole, so that the contrast inside of them stays |
+| `Clarity`, `Sharpness` | Things stand out more from what is around them |
+| `Colors` | Stronger pale colors, warm lights and cool shadows by day |
+| `Glow` | A soft shine around lights |
+| `SmoothEdges` | Mixes the steps of edges |
+| `AmbientOcclusion` | Soft shade in corners and where things touch |
+| `SoftSky` | Clouds without hard patches |
+| `Shader` | 0 = only the light of the night |
+
+The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.h`.
+
+## What it needs
+
+The shader works with renderers that use Direct3D 9, like GLegacyAltRenderer with DXVK. With GD3D11 or the original renderer there is
+no shader. Whether the light of the night works there was not tested.
+
+Tested on one PC (RTX 3060 Laptop, 1920 x 1080): 60 pictures per second with and without the plugin. `System\zVisuals.log` tells what was found.
+
+## Development
+
+`. tools\common.ps1; Invoke-Build`. `tools/shots.sh <hour> <waypoint>...` changes between off and on in the real game; it needs
+[archolos-fastsave](https://github.com/Mimikkk/archolos-fastsave) next to this folder.
