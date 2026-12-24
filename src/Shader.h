@@ -615,7 +615,7 @@ float SeaHeight(float2 w, float high, uniform int layers) {
 }
 // Lakes and rivers: a mirror that is never quite still. In cm
 float LakeHeight(float2 w) {
-  float time = Above.w, sum = 0, much = 2.3, size = 150;
+  float time = Above.w * 1.7, sum = 0, much = 5.2, size = 170;
   float2 bend = (float2(Noises(w / 420 + time * 0.031).x, Noises(w / 380 + 23.7 - time * 0.027).x) - 0.5) * 130;
   w += bend;
   for (int i = 0; i < 4; i++) {
