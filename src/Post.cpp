@@ -61,7 +61,7 @@ static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
 static std::vector<IDirect3DTexture9*> g_wanted;
 static unsigned g_picture = 0;
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 };
-static DWORD g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
+static DWORD g_oldNormal = 0, g_oldNormalTransform = 0, g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
 static const D3DSAMPLERSTATETYPE kSampler[5] = { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER };
 
 static void DropHeights() {
@@ -129,12 +129,12 @@ static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE t
   return hr;
 }
 void Post_ReliefLight(const float sun[4], const float lamp[4]) { memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
-void Post_Relief(float depth) {
+void Post_Relief(float depth, float gloss, float wet) {
   if (g_is11 || g_broken || !g_device || !g_vs || !g_depthSurface) depth = 0;
   const bool was = g_reliefDepth > 0, on = depth > 0;
   g_reliefDepth = depth;
   if (on) {
-    const float numbers[12] = { depth, 2600, 0, 0, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3] };
+    const float numbers[12] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3] };
     g_device->SetPixelShaderConstantF(0, numbers, 3);
   }
   if (on == was) return;
@@ -142,12 +142,18 @@ void Post_Relief(float depth) {
     g_device->GetTextureStageState(1, D3DTSS_TEXCOORDINDEX, &g_oldIndex);
     g_device->GetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, &g_oldTransform);
     g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION | 1);
+    g_device->GetTextureStageState(2, D3DTSS_TEXCOORDINDEX, &g_oldNormal);
+    g_device->GetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, &g_oldNormalTransform);
+    g_device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL | 2);
+    g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
     g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
     const DWORD wanted[5] = { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR };
     for (int i = 0; i < 5; i++) { g_device->GetSamplerState(1, kSampler[i], &g_oldSampler[i]); g_device->SetSamplerState(1, kSampler[i], wanted[i]); }
   }
   else {
     g_device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, g_oldIndex);
+    g_device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, g_oldNormal);
+    g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldNormalTransform);
     g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldTransform);
     for (int i = 0; i < 5; i++) g_device->SetSamplerState(1, kSampler[i], g_oldSampler[i]);
   }
@@ -363,7 +369,7 @@ struct Session {
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
     g_device->SetPixelShaderConstantF(5, &sun.x, 3);
-    g_device->SetPixelShaderConstantF(33, place.world[0], 7);
+    g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   }
   ~Session() {
     if (ready) {

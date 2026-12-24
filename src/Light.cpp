@@ -326,9 +326,24 @@ Place PlaceNow(zCCamera& camera) {
   blown = fmod(blown + passed * (0.010 + 0.016 * rain), 4096.0);
   r.clouds[2] = (float)blown;
   r.clouds[3] = g_sunLight;
+
+  // lightning: one flash or two, now and then in heavy rain
+  static float wait = 12, flash = 0;
+  static int again = 0;
+  if (rain > 0.6f) wait -= passed;
+  if (wait <= 0) {
+    flash = 1;
+    again = again > 0 ? again - 1 : rand() % 2;
+    wait = again > 0 ? 0.15f : 14.0f + rand() % 35;
+  }
+  flash = std::max(0.0f, flash - passed * 3.5f);
+  r.rain[0] = r.clouds[0] * flash * flash;
+  r.rain[1] = r.clouds[0] * open * std::min(g_sunLight * 1.2f, 1.0f) * (1 - 0.8f * rain);
+  r.rain[2] = open * rain;
+  r.rain[3] = open;
   // for tests: ZVISUALS_WET = wet ground, ZVISUALS_TALK = somebody talks three meters away
   static const bool testWet = GetEnvironmentVariableA("ZVISUALS_WET", nullptr, 0) > 0, testTalk = GetEnvironmentVariableA("ZVISUALS_TALK", nullptr, 0) > 0;
-  if (testWet) r.weather[1] = g_set.wet;
+  if (testWet) { r.weather[1] = g_set.wet; r.rain[2] = 1; r.clouds[1] = 1; }
   if (testTalk) r.weather[2] = 300;
   return r;
 }

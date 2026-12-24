@@ -33,6 +33,8 @@ float4 Weather : register(c37);
 float4 Sea : register(c38);
 // strength of the clouds, rain, how far the wind has moved them, light of the sun or moon
 float4 Clouds : register(c39);
+// lightning, shadows of the clouds, rings of raindrops, 1 = outdoors
+float4 Rain : register(c40);
 // distances before water was drawn, and the picture of that moment
 sampler Ground : register(s4);
 sampler Before : register(s5);
@@ -86,6 +88,19 @@ float Noise(float2 p) {
   float2 i = floor(p), f = frac(p);
   f = f * f * (3 - 2 * f);
   return lerp(lerp(Hash(i), Hash(i + float2(1, 0)), f.x), lerp(Hash(i + float2(0, 1)), Hash(i + 1), f.x), f.y);
+}
+
+// rings of raindrops: slope
+float2 Rings(float2 w) {
+  float2 sum = 0;
+  for (int i = 0; i < 2; i++) {
+    float2 q = w / 46 + i * 17.7, cell = floor(q);
+    float h = Hash(cell + 3.3), run = Above.w * (0.9 + 0.3 * h) + h * 9, age = frac(run), k = floor(run);
+    float2 at = float2(Hash(cell + k * 1.7), Hash(cell + k * 2.3 + 9.1)) * 0.5 + 0.25, d = frac(q) - at;
+    float l = length(d), r = l - age * 0.24;
+    sum += d / max(l, 0.01) * sin(r * 70) * saturate(1 - abs(r) * 14) * (1 - age) * step(0.35, h);
+  }
+  return sum;
 }
 
 // follows a ray over the screen until it goes behind something. rgb: what it meets, a: how sure that is. A ray that leaves the picture
@@ -293,6 +308,8 @@ float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
   float3 bright = SunColor.rgb * Clouds.w * lerp(1.05, 0.55, Clouds.y) * (0.30 + 0.70 * saturate(day * 1.5));
   float3 shade = lerp(Above.rgb, day.xxx, 0.45) * lerp(0.62, 0.50, Clouds.y) + 0.012;
   float3 c = shade + bright * (light * lerp(0.95, 0.35, Clouds.y) + rim);
+  // lightning inside of them
+  c += float3(0.75, 0.82, 1.0) * Rain.x * (0.25 + 0.9 * light) * smoothstep(0.35, 0.75, Noise(base * 1.7 + slant * 0.8 + floor(Clouds.z * 40)));
   // the horizon is haze
   float far_ = smoothstep(0.02, 0.20, way.y);
   c = lerp(Above.rgb * 1.02, c, far_);
@@ -314,6 +331,15 @@ float3 Stars(float3 way) {
     sum += tint * light * (saturate(1 - d / size) + 0.20 * pow(saturate(1 - d / (size * 3.2)), 2));
   }
   return sum;
+}
+
+// how much of the sun a cloud takes away from a place in the world
+float CloudShade(float3 w) {
+  float3 sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
+  if (sun.y < 0.04) return 0;
+  float2 p = w.xz / 90000 + float2(Clouds.z, Clouds.z * 0.45) + sun.xz / (sun.y + 0.20) * 1.15;
+  float cover = lerp(lerp(0.60, 0.40, Noise(p * 0.21 + 11)), 0.24, Clouds.y);
+  return smoothstep(0, 0.16, Puffs(p, 0.16) - cover - 0.03);
 }
 
 // before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
@@ -348,6 +374,9 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // the color of the thing itself is not known. A brightened picture is near enough
     float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
     c *= shade;
+    if (Rain.y > 0) c *= lerp(1, float3(0.60, 0.64, 0.72), CloudShade(ToWorld(p) + float3(World[0].w, World[1].w, World[2].w)) * Rain.y * Clear(z));
+    // lightning
+    c *= 1 + Rain.x * Rain.w * 1.6 * Clear(z);
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
 
     // rain: what looks up gets dark and shines, most of all in puddles
@@ -356,6 +385,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       float flat_ = smoothstep(0.75, 0.97, ToWorld(n).y), pool = smoothstep(0.50, 0.68, Noise(w.xz / 170) * 0.7 + Noise(w.xz / 47) * 0.3);
       float wet = Weather.y * flat_ * saturate(1.3 - z / 4500) * Clear(z);
       c *= 1 - 0.30 * wet;
+      if (Rain.z > 0 && z < 900) n = normalize(n + FromWorld(float3(1, 0, 0)) * Rings(w.xz).x * 0.10 * pool + FromWorld(float3(0, 0, 1)) * Rings(w.xz).y * 0.10 * pool);
       float3 way = reflect(normalize(p), n);
       float grazing = pow(1 - saturate(dot(-normalize(p), n)), 3);
       if (wet > 0.05) {
@@ -412,46 +442,76 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 float4 PS_Ground(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return Sky(d) ? 1000000 : Far(d); }
 
 // Water. It is where something flat is in front of what was there before
-float Height(float2 w) {
-  float s = Above.w;
-  return Noise(w / 130 + float2(s * 0.42, s * 0.21)) * 0.55 + Noise(w / 57 - float2(s * 0.35, s * 0.50)) * 0.30 + Noise(w / 21 + float2(-s * 0.9, s * 0.7)) * 0.15;
+// Long, calm waves from a few directions that a slow noise bends, so that no pattern shows. xy: slope, z: how high
+float3 Waves(float2 w, float z) {
+  float time = Above.w, turn = 0.4, length_ = 520, steep = 0.030;
+  float2 bend = float2(Noise(w / 700 + time * 0.02), Noise(w / 700 + 31.7 - time * 0.02)) * 5;
+  float3 sum = 0;
+  for (int i = 0; i < 6; i++) {
+    float2 dir = float2(cos(turn), sin(turn));
+    float k = 6.2831853 / length_, phase = dot(dir, w) * k + time * sqrt(k * 300) + dot(bend, dir.yx) * (1 + i * 0.35);
+    // waves smaller than a few pixels only flicker
+    float fade = saturate(length_ / (z * 0.010) - 0.6);
+    float s, c;
+    sincos(phase, s, c);
+    sum += float3(dir * c * steep, s * steep * 4) * fade;
+    turn += 1.93;
+    length_ *= 0.63;
+    steep *= 0.92;
+  }
+  // a fine crumple on top, near only
+  float near = saturate(1.3 - z / 1400);
+  if (near > 0) {
+    float2 q = w / 34 + bend * 0.5 + time * float2(0.10, 0.07);
+    sum.xy += (float2(Noise(q), Noise(q + 57.3)) - 0.5) * 0.045 * near;
+  }
+  return sum;
 }
 float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
   float d = Raw(t), z = Far(d), under = Behind(t);
   if (Sky(d) || under - z < 1.5) return float4(c, 1);
   float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
-  float up = ToWorld(n).y;
   // waterfalls stay as they are
-  float is = smoothstep(0.55, 0.80, up);
+  float is = smoothstep(0.55, 0.80, ToWorld(n).y);
   if (is <= 0) return float4(c, 1);
   float3 eye = normalize(p), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
 
-  float e = 6 + z * 0.012, h = Height(w.xz), calm = 26 / (1 + z / 1800);
-  float3 wave = normalize(float3(h - Height(w.xz + float2(e, 0)), e / calm, h - Height(w.xz + float2(0, e))));
-  float3 bent = FromWorld(wave);
+  float3 wave = Waves(w.xz, z);
+  if (Rain.z > 0 && z < 1500) wave.xy += Rings(w.xz) * 0.16 * Rain.z * (1 - z / 1500);
+  float3 bent = FromWorld(normalize(float3(-wave.x, 1, -wave.y)));
 
-  // the ground, moved by the waves, and darker and bluer the deeper it is
-  float2 q = t + wave.xz * float2(0.045, 0.06) * saturate((under - z) / 120) * saturate(600 / z);
+  // the ground, moved a little by the waves. Red light gets lost first, deep water has a color of its own
+  float2 q = t - wave.xy * float2(0.16, 0.20) * saturate((under - z) / 150) * saturate(500 / z);
   if (Behind(q) < z) q = t;
   float deep = Behind(q) - z;
   float3 below = tex2Dlod(Before, float4(q, 0, 0)).rgb;
-  float day = max(Above.r, max(Above.g, Above.b));
-  below = below * exp(-deep * float3(0.0052, 0.0024, 0.0019)) + float3(0.035, 0.16, 0.19) * day * (1 - exp(-deep / 420));
+  float day = dot(Above.rgb, float3(0.4, 0.4, 0.2)), lit = 0.35 + 0.65 * saturate(day * 1.6);
+  float3 body = float3(0.072, 0.108, 0.102) * lit * saturate(day * 2.2) + lerp(day.xxx, Above.rgb, 0.4) * 0.05;
+  // the light that is there tells how bright the water may be: dark in a cave
+  body *= lerp(saturate(dot(c, kLight) * 5), 1, saturate(z / 3000));
+  float3 left = exp(-deep * float3(0.0062, 0.0040, 0.0042));
+  // light in the crests
+  float3 water = below * left + body * (1 + wave.z * 1.4) * (1 - left.g);
 
-  float3 way = reflect(eye, bent);
-  float3 world = ToWorld(way);
-  // a wave cannot mirror what is below the water
-  if (world.y < 0.04) { world.y = 0.04; way = normalize(FromWorld(normalize(world))); }
+  // the mirror: soft, and strong only at a flat angle
+  float3 way = reflect(eye, bent), world = ToWorld(way);
+  if (world.y < 0.05) { world.y = 0.05; way = normalize(FromWorld(normalize(world))); }
   float4 seen = Mirror(p, way, 25);
   bool open = seen.a < 0;
   float hit = saturate(seen.a);
-  float3 sky = Above.rgb * lerp(1.12, 0.80, saturate(world.y * 1.4));
-  // where the sky itself is in the picture: with its clouds and colors
+  float3 sky = Above.rgb * lerp(1.05, 0.82, saturate(world.y * 1.6));
   float2 out_ = OnScreen(way);
   if (way.z > 0.02 && Behind(saturate(out_)) > 900000) {
-    float2 rim = smoothstep(0, 0.15, out_) * smoothstep(0, 0.15, 1 - out_);
-    sky = lerp(sky, tex2Dlod(Before, float4(out_, 0, 0)).rgb, rim.x * rim.y);
+    float2 rim = smoothstep(0, 0.2, out_) * smoothstep(0, 0.2, 1 - out_);
+    float3 soft = 0;
+    for (int i = 0; i < 5; i++) {
+      float s, k;
+      sincos(i * 1.2566, s, k);
+      float2 there = out_ + float2(k, s) * float2(0.010, 0.020);
+      soft += Behind(there) > 900000 ? tex2Dlod(Before, float4(there, 0, 0)).rgb : Above.rgb;
+    }
+    sky = lerp(sky, soft / 5, rim.x * rim.y * 0.8);
   }
   // in a cave there is rock where the sky should be
   float2 there = clamp(out_, 0.01, 0.99);
@@ -461,18 +521,23 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     open = false;
     seen.rgb = sky;
   }
-  // a rock at the rim of the picture goes on beyond it
   float3 mirror = open ? sky : lerp(lerp(sky, seen.rgb, 0.8), seen.rgb, hit);
-  float facing = saturate(dot(-eye, bent));
-  float strong = 0.03 + 0.97 * pow(1 - facing, 4.2);
-  // the sun on the waves
-  float glint = pow(saturate(dot(way, SunWay.xyz)), 420) * 2.2 + pow(saturate(dot(way, SunWay.xyz)), 60) * 0.20;
-  glint *= open ? 1 : 0;
-  float3 water = lerp(below, mirror, saturate(strong)) + SunColor.rgb * glint * saturate(SunColor.w * 1.6);
-  // a little of the water of the game, and foam where it gets shallow
-  water = lerp(water, c, 0.14);
-  float edge = saturate(1 - deep / (18 + 14 * h));
-  water = lerp(water, lerp(c, day.xxx * 0.8, 0.5), edge * edge * 0.55 * smoothstep(0.35, 0.6, h));
+  // the sky of the game is a very strong blue
+  mirror = lerp(dot(mirror, kLight), mirror, 0.62);
+  float strong = 0.02 + 0.58 * pow(1 - saturate(dot(-eye, bent)), 4.5);
+  water = lerp(water, mirror, strong);
+  // the sun: a soft path of light with a few sparks
+  if (open) {
+    float to = saturate(dot(way, SunWay.xyz));
+    water += SunColor.rgb * (pow(to, 90) * 0.16 + pow(to, 700) * 0.55) * saturate(Clouds.w) * (1 - 0.8 * Clouds.y);
+  }
+
+  // foam: thin torn lines that come and go at the shore
+  float edge = saturate(1 - deep / 34), tear = Noise(w.xz / 15 + wave.xy * 6) * 0.6 + Noise(w.xz / 5.5) * 0.4;
+  float line_ = smoothstep(0.55, 0.95, edge + 0.22 * sin(deep * 0.22 - Above.w * 1.1 + tear * 3)) * smoothstep(0.38, 0.62, tear);
+  water = lerp(water, max(below, day * 0.85), line_ * 0.38);
+  // where it ends it gets clear, not cut
+  water = lerp(below, water, saturate(deep / 9));
   // in the distance the fog of the game takes over
   return float4(lerp(c, water, is * saturate(Sea.x) * (1 - smoothstep(0.35, 0.95, z / View.y))), 1);
 }
@@ -502,7 +567,7 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 #define Relief Pixel
 #define ReliefSun Amount
 #define ReliefLamp More
-float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1) : COLOR {
+float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
   float2 ux = ddx(uv), uy = ddy(uv);
   float3 px = ddx(p), py = ddy(p), n = cross(px, py);
   n = normalize(n);
@@ -538,6 +603,8 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
 
   float part = deep / max(Relief.x, 0.001);
   // slope of the height per cm. The table holds the difference over 2 / 256 of a picture
+  // models bring round normals. Those of the world are flat
+  n = dot(round_, round_) > 0.25 ? normalize(round_) : n;
   float3 bent = normalize(n - (gu * (r.g - 0.5) + gv * (r.b - 0.5)) * 128 * Relief.x * 0.55 * part);
   float3 toLamp = ReliefLamp.xyz - p;
   float far_ = length(toLamp), lamp = saturate(1 - far_ / ReliefLamp.w);
@@ -554,8 +621,15 @@ float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOO
   float dark = 0;
   for (int j = 1; j < 5; j++) dark = max(dark, tex2Dgrad(Soft, best + ls * j / 4, ux, uy).r - r.r - j * 0.125);
   float strong = saturate(ReliefSun.w * 0.7 + lamp);
-  float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * 0.38 * part;
-  c.rgb *= light.rgb * clamp(1 + change, 0.45, 1.7) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow;
+  float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * 0.38 * part * saturate(Relief.x * 0.6);
+  // near things: the picture has no more to show, so its heights are used once more, much smaller
+  float fine = (tex2Dgrad(Soft, best * 5.3, ux * 5.3, uy * 5.3).r - 0.55) * saturate(1 - away / 420) * saturate(Relief.x * 0.6);
+  // gloss. Metal and stone are grey, and skin and cloth are not
+  float most = max(c.r, max(c.g, c.b)), grey = saturate(1 - (most - min(c.r, min(c.g, c.b))) / max(most, 0.05) * 3.2);
+  float gloss = Relief.z * (0.04 + 0.60 * grey * saturate(most * 2.4 - 0.45) * saturate(r.r * 1.6 - 0.3)) + Relief.w * 0.45;
+  float shine = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp * 1.5;
+  c.rgb *= light.rgb * clamp(1 + change, 0.45, 1.7) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.55);
+  c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r);
   c.a *= light.a;
   return c;
 }

@@ -75,9 +75,10 @@ static void ReadSettings() {
   g_wanted.wind = percent("Wind");
   g_wanted.clouds = percent("Clouds");
   g_wanted.relief = percent("Relief");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  g_wanted.gloss = percent("Gloss");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -131,6 +132,7 @@ void __fastcall Render_h(void* self, void* edx) {
 // The world has been drawn, the interface has not
 static zCCamera* g_camera = nullptr;
 static bool g_early = false;
+static float g_wetNow = 0;
 static View Eye() {
   float x = 90, y = 60;
   g_camera->GetFOV(x, y);
@@ -146,7 +148,9 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     // the lights for the relief
     const Sun sun = SunNow(camera, 1, 1);
     const Lamps lamps = LampsNow(camera);
-    const float light[4] = { sun.way[0], sun.way[1], sun.way[2], PlaceNow(camera).clouds[3] * SunOpen() };
+    const Place place = PlaceNow(camera);
+    g_wetNow = place.weather[1];
+    const float light[4] = { sun.way[0], sun.way[1], sun.way[2], place.clouds[3] * SunOpen() * (1 - 0.7f * place.clouds[1]) };
     float lamp[4] = { 0, 0, 0, 1 };
     if (lamps.color[0][0] + lamps.color[0][1] + lamps.color[0][2] > 0) memcpy(lamp, lamps.place[0], 16);
     Post_ReliefLight(light, lamp);
@@ -290,17 +294,21 @@ void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)0x005D9700, &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   const bool relief = g_camera && !g_early && g_set.relief > 0;
-  if (relief) Post_Relief(3.4f * g_set.relief);
+  if (relief) Post_Relief(3.4f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
   Hook_Pack(manager, polygons, shader);
-  if (relief) Post_Relief(0);
+  if (relief) Post_Relief(0, 0, 0);
 }
 
 static int DrawVob(zCVob* vob, zTRenderContext& context) {
-  // things that stand around, but no people and no items
-  const bool relief = g_camera && !g_early && g_set.relief > 0 && vob->visual && vob->type != zVOB_TYPE_ITEM && vob->type != zVOB_TYPE_NSC && zDYNAMIC_CAST<zCProgMeshProto>(vob->visual);
-  if (relief) Post_Relief(1.6f * g_set.relief);
+  float depth = 0;
+  // things that stand around get depth. People only get gloss and the folds of their clothes, and items nothing
+  if (g_camera && !g_early && g_set.relief > 0 && vob->visual && vob->type != zVOB_TYPE_ITEM) {
+    if (zDYNAMIC_CAST<zCProgMeshProto>(vob->visual)) depth = 1.6f;
+    else if (zDYNAMIC_CAST<zCModel>(vob->visual)) depth = 0.35f;
+  }
+  if (depth > 0) Post_Relief(depth * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   const int result = Hook_VobRender(vob, context);
-  if (relief) Post_Relief(0);
+  if (depth > 0) Post_Relief(0, 0, 0);
   return result;
 }
 int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
