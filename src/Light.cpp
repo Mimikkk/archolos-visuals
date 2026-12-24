@@ -11,6 +11,7 @@
 #include <cmath>
 #include <vector>
 #include "Visuals.h"
+#include "Scene.h"
 
 namespace Gothic_II_Addon {
 
@@ -341,6 +342,7 @@ Place PlaceNow(zCCamera& camera) {
   // from far away to right behind them
   if (soft > 0.01f) r.weather[2] = distance / soft;
   r.sea[0] = g_set.water;
+  r.sea[3] = Scene_Sea();
   r.clouds[0] = Post_HasClouds() && !sky->m_bDarkSky ? std::min(g_set.clouds, 1.0f) : 0;
   r.clouds[1] = rain;
   // the wind blows harder when it rains

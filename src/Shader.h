@@ -29,7 +29,7 @@ float4 World[3] : register(c33);
 float4 Above : register(c36);
 // morning mist, wet ground, distance of the one who talks (0 = nobody), height of the player's feet
 float4 Weather : register(c37);
-// strength of the water, where the fog of the game begins, where it is complete
+// strength of the water, where the fog of the game begins, where it is complete, height of the sea
 float4 Sea : register(c38);
 // strength of the clouds, rain, how far the wind has moved them, light of the sun or moon
 float4 Clouds : register(c39);
@@ -593,30 +593,44 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 float4 PS_Ground(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return Sky(d) ? 1000000 : Far(d); }
 
 // Water. It is where something flat is in front of what was there before
-// Long, calm waves from a few directions that a slow noise bends, so that no pattern shows. xy: slope, z: how high
-float3 Waves(float2 w, float z) {
-  float time = Above.w, turn = 0.4, length_ = 520, steep = 0.030;
-  float2 bend = float2(Noises(w / 700 + time * 0.02).x, Noises(w / 700 + 31.7 - time * 0.02).x) * 5;
-  float3 sum = 0;
-  for (int i = 0; i < 6; i++) {
-    float2 dir = float2(cos(turn), sin(turn));
-    float k = 6.2831853 / length_, phase = dot(dir, w) * k + time * sqrt(k * 300) + dot(bend, dir.yx) * (1 + i * 0.35);
-    // waves smaller than a few pixels only flicker
-    float fade = saturate(length_ / (z * 0.010) - 0.6);
-    float s, c;
-    sincos(phase, s, c);
-    sum += float3(dir * c * steep, s * steep * 4) * fade;
-    turn += 1.93;
-    length_ *= 0.63;
-    steep *= 0.92;
+// The sea: sharp crests and wide valleys. Each layer is bent by noise, turned and made smaller, so that nothing repeats. In cm
+float Crest(float2 q, float sharp) {
+  q += Noises(q).x * 2.2 - 1.1;
+  float2 s = 1 - abs(sin(q)), c = abs(cos(q));
+  s = lerp(s, c, s);
+  return pow(saturate(1 - pow(saturate(s.x * s.y), 0.65)), sharp);
+}
+float SeaHeight(float2 w, float high, uniform int layers) {
+  float2 q = w * 0.0033;
+  float time = Above.w * 0.75, sharp = 3.6, sum = 0, much = high, small = 1;
+  q.x *= 0.8;
+  for (int i = 0; i < layers; i++) {
+    sum += (Crest((q + time * 0.9) * small, sharp) + Crest((q - time * 0.7) * small + 41.3, sharp)) * much;
+    q = float2(q.x * 1.6 - q.y * 1.2, q.x * 1.2 + q.y * 1.6);
+    small *= 0.98;
+    much *= 0.24;
+    sharp = lerp(sharp, 1, 0.2);
   }
-  // a fine crumple on top, near only
-  float near = saturate(1.3 - z / 1400);
-  if (near > 0) {
-    float2 q = w / 34 + bend * 0.5 + time * float2(0.10, 0.07);
-    sum.xy += (float2(Noises(q).x, Noises(q + 57.3).x) - 0.5) * 0.045 * near;
+  return sum - high * 0.75;
+}
+// Lakes and rivers: a mirror that is never quite still. In cm
+float LakeHeight(float2 w) {
+  float time = Above.w, sum = 0, much = 2.3, size = 150;
+  float2 bend = (float2(Noises(w / 420 + time * 0.031).x, Noises(w / 380 + 23.7 - time * 0.027).x) - 0.5) * 130;
+  w += bend;
+  for (int i = 0; i < 4; i++) {
+    sum += (Noises(w / size + time * float2(0.24, 0.13)).x + Noises(float2(w.y, -w.x) / (size * 1.13) + 7.7 - time * float2(0.15, 0.21)).x - 1) * much;
+    w = float2(w.x * 0.8 - w.y * 0.6, w.x * 0.6 + w.y * 0.8) + 131.7;
+    size *= 0.47;
+    much *= 0.42;
   }
   return sum;
+}
+// a net of thin lines, like foam
+float Lace(float2 w, float time) {
+  w += (float2(Noises(w / 47 + time * 0.10).x, Noises(w / 43 + 9.1 - time * 0.08).x) - 0.5) * 34;
+  float a = 1 - abs(Noises(w / 23).x * 2 - 1), b = 1 - abs(Noises(w / 9.7 + 3.3).x * 2 - 1), c = Noises(w / 71 + 5.5).x;
+  return saturate(a * a * 0.62 + b * b * 0.38 + (c - 0.5) * 0.5);
 }
 float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
@@ -628,14 +642,48 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   if (is <= 0) return float4(c, 1);
   float3 eye = normalize(p), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
 
-  float3 wave = Waves(w.xz, z);
+  // the sea has one height everywhere
+  float sea = 1 - smoothstep(60, 160, abs(w.y - Sea.w)), above = max(World[1].w - w.y, 1), down = (under / z - 1) * above;
+  float high = 21 * (1 + 0.7 * Clouds.y) * (0.04 + 0.96 * smoothstep(10, 170, down)) * sea, crest = 0;
+  float3 ray = ToWorld(eye);
+  [branch] if (sea > 0 && above > high * 1.3 && z < 9000) {
+    // where does the look meet the waves? From above their crests down to their valleys
+    float slope = max(-ray.y, 0.004), far_ = length(p), tall = high * (1 - smoothstep(4500, 9000, z));
+    float from = max(far_ - tall * 1.3 / slope, far_ * 0.35), to = min(min(far_ + tall * 0.8 / slope, far_ * 1.8), far_ * max(under / z, 1)), step_ = (to - from) / 9, at = from;
+    float3 e = float3(World[0].w, World[1].w, World[2].w);
+    float gap = 0, last = 0;
+    for (int i = 0; i < 9; i++) {
+      at += step_;
+      float3 s = e + ray * at;
+      gap = s.y - w.y - SeaHeight(s.xz, tall, 2);
+      [branch] if (gap < 0) break;
+      last = gap;
+    }
+    // between the last two places
+    at -= step_ * saturate(-gap / max(last - gap, 0.01)) * (gap < 0 ? 1 : 0);
+    w = e + ray * at;
+    p = eye * at;
+    z = p.z;
+    crest = saturate((w.y - (e.y + ray.y * far_)) / max(tall, 1) * 0.8 + 0.1);
+  }
+  float3 wave = 0;
+  float px = max(2.5, z * 0.0035);
+  [branch] if (sea > 0) {
+    // far away the waves are smaller than a pixel. They get flat, or the sea would flicker
+    float tall = high * (1 - 0.75 * smoothstep(3000, 14000, z)), h = SeaHeight(w.xz, tall, 4);
+    wave.xy = float2(SeaHeight(w.xz + float2(px, 0), tall, 4) - h, SeaHeight(w.xz + float2(0, px), tall, 4) - h) / px;
+  }
+  [branch] if (sea < 1) {
+    float h = LakeHeight(w.xz);
+    wave.xy += float2(LakeHeight(w.xz + float2(px, 0)) - h, LakeHeight(w.xz + float2(0, px)) - h) / px * (1 - sea) * saturate(1.25 - z / 6000);
+  }
   if (Rain.z > 0 && z < 1500) wave.xy += Rings(w.xz) * 0.16 * Rain.z * (1 - z / 1500);
   float3 bent = FromWorld(normalize(float3(-wave.x, 1, -wave.y)));
 
   // the ground, moved a little by the waves. Red light gets lost first, deep water has a color of its own
-  float2 q = t - wave.xy * float2(0.16, 0.20) * saturate((under - z) / 150) * saturate(500 / z);
+  float2 q = t - wave.xy * float2(0.22, 0.28) * saturate((under - z) / 150) * saturate(500 / z);
   if (Behind(q) < z) q = t;
-  float deep = Behind(q) - z;
+  float deep = max(Behind(q) - z, 0);
   float3 below = tex2Dlod(Before, float4(q, 0, 0)).rgb;
   float day = dot(Above.rgb, float3(0.4, 0.4, 0.2)), lit = 0.35 + 0.65 * saturate(day * 1.6);
   float3 body = float3(0.072, 0.108, 0.102) * lit * saturate(day * 2.2) + lerp(day.xxx, Above.rgb, 0.4) * 0.05;
@@ -643,7 +691,7 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   body *= lerp(saturate(dot(c, kLight) * 5), 1, saturate(z / 3000));
   float3 left = exp(-deep * float3(0.0062, 0.0040, 0.0042));
   // light in the crests
-  float3 water = below * left + body * (1 + wave.z * 1.4) * (1 - left.g);
+  float3 water = below * left + body * (1 + crest * 1.1 * float3(0.8, 1.15, 1.0)) * (1 - left.g);
 
   // the mirror: soft, and strong only at a flat angle
   float3 way = reflect(eye, bent), world = ToWorld(way);
@@ -675,7 +723,7 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 mirror = open ? sky : lerp(lerp(sky, seen.rgb, 0.8), seen.rgb, hit);
   // the sky of the game is a very strong blue
   mirror = lerp(dot(mirror, kLight), mirror, 0.62);
-  float strong = 0.02 + 0.58 * pow(1 - saturate(dot(-eye, bent)), 4.5);
+  float strong = 0.02 + lerp(0.72, 0.60, sea) * pow(1 - saturate(dot(-eye, bent)), lerp(3.6, 4.2, sea));
   water = lerp(water, mirror, strong);
   // the sun: a soft path of light with a few sparks
   if (open) {
@@ -683,16 +731,22 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     water += SunColor.rgb * (pow(to, 90) * 0.16 + pow(to, 700) * 0.55) * saturate(Clouds.w) * (1 - 0.8 * Clouds.y);
   }
 
-  // foam: lace that lies at the shore, and lines that run up to it and fade
-  if (z < 6000) {
-    float2 drift = w.xz + wave.xy * 60;
-    float lace = Noises(drift / 26 + Above.w * 0.05).x * 0.5 + Noises(drift / 11 - Above.w * 0.07).x * 0.32 + Noises(drift / 4.6).x * 0.18;
-    // straight down, not along the view: at a flat angle ten cm of water look like a meter
-    float down = (Behind(t) / z - 1) * abs(w.y - World[1].w);
-    float shore = saturate(1 - down / 24), run = frac(Above.w * 0.13 + Noises(w.xz / 260).x), at = lerp(42, 1, run);
-    float band = saturate(1 - abs(down - at) / (3.5 + at * 0.16)) * smoothstep(0, 0.25, run) * (1 - smoothstep(0.80, 1, run));
-    float foam = saturate(smoothstep(0.60 - 0.30 * shore, 0.78 - 0.22 * shore, lace) * shore * 1.2 + band * smoothstep(0.34, 0.60, lace) * 0.9);
-    water = lerp(water, max(below, day * lerp(1.0, 1.35, lace)), foam * 0.85 * (1 - smoothstep(3500, 6000, z)));
+  // foam: at the sea lines run up to the shore and leave lace behind, and high crests break. Lakes have a thin rim
+  [branch] if (z < 8000) {
+    float lace = Lace(w.xz + wave.xy * 25, Above.w), away = 1 - smoothstep(5000, 8000, z), foam;
+    float reach = lerp(9, 60, sea), shore = saturate(1 - down / reach);
+    float run = frac(Above.w * 0.11 + Noises(w.xz / 520).x * 1.5), at = lerp(reach * 1.5, 0, run);
+    float line_ = saturate(1 - abs(down - at) / (reach * 0.10 + at * 0.16)) * smoothstep(0, 0.2, run) * (1 - smoothstep(0.85, 1, run)) * sea;
+    // what a line has passed stays white for a while
+    float wake = saturate(1 - (down - at) / (reach * 0.7)) * step(at, down) * (1 - run * 0.6) * sea;
+    foam = smoothstep(0.62 - 0.42 * shore, 0.80 - 0.36 * shore, lace) * shore * lerp(0.55, 1, sea);
+    foam = max(foam, line_ * smoothstep(0.10, 0.42, lace));
+    foam = max(foam, wake * smoothstep(0.42, 0.72, lace) * 0.75);
+    foam = max(foam, smoothstep(0.74, 1.02, crest + 0.16 * (Noises(w.xz / 1900 + Above.w * 0.02).x - 0.5)) * smoothstep(0.40, 0.68, lace) * 0.85 * sea);
+    float3 white = lerp(day.xxx, Above.rgb, 0.15) * lerp(1.15, 1.55, lace) + SunColor.rgb * 0.12 * saturate(Clouds.w);
+    // no brighter than the light at that place, so that foam does not glow in a cave
+    white *= lerp(saturate(dot(c, kLight) * 6), 1, saturate(z / 3000));
+    water = lerp(water, min(white, 0.95), saturate(foam) * 0.92 * away);
   }
   // where it ends it gets clear, not cut
   water = lerp(below, water, saturate(deep / 4));

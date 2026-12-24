@@ -15,8 +15,9 @@
 #include <string>
 #include <unordered_map>
 #include "Visuals.h"
+#include "Scene.h"
 
-#define ZV_VERSION "0.5.2"
+#define ZV_VERSION "0.6.0"
 
 namespace Gothic_II_Addon {
 
@@ -205,11 +206,22 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   int& waiting = *(int*)0x0099AA70;
   int& drawn = *(int*)0x0099AA7C;
   auto& bucket = renderer->xd3d_alphaSortBucket;
-  auto isWater = [&](zCRndAlphaSortObject* o) {
-    if (*(void***)o != kWorldPoly) return false;
+  // 0 = no water, 1 = a lake, a pond or a river, 2 = the sea. The sea has one height and never the texture of a swamp
+  static std::unordered_map<zCTexture*, bool> swamps;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); swamps.clear(); }
+  auto kind = [&](zCRndAlphaSortObject* o) {
+    if (*(void***)o != kWorldPoly) return 0;
     const zCPolygon* p = ((WorldPoly*)o)->poly;
-    return p && p->material && p->material->matGroup == zMAT_GROUP_WATER;
+    if (!p || !p->material || p->material->matGroup != zMAT_GROUP_WATER) return 0;
+    if (!p->vertex || p->polyNumVert < 1 || fabsf(p->vertex[0]->position[1] - place.sea[3]) > 100) return 1;
+    zCTexture* texture = p->material->texture;
+    const auto known = swamps.find(texture);
+    if (known != swamps.end()) return known->second ? 1 : 2;
+    const zSTRING name = texture ? texture->GetObjectName() : zSTRING("");
+    return (swamps[texture] = name.ToChar() && strstr(name.ToChar(), "SWAMP")) ? 1 : 2;
   };
+  auto isWater = [&](zCRndAlphaSortObject* o) { return kind(o) != 0; };
   int water = 0;
   for (auto* o : bucket) for (; o; o = o->nextSortObject) water += isWater(o);
   if (TestHour() >= 0 && g_testFrame % 150 == 140) {
@@ -220,30 +232,38 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
     }
     Log("TEST see-through: %d, of the world %d (%d waiting, %d drawn), water %d, groups %d %d %d %d %d %d %d,%s", all, polys, waiting, drawn, water, groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], names.c_str());
   }
-  if (!water || drawn != 0 || !Post_WaterBegin(eye)) return;
+  if (!water) return;
+  for (int wanted = 1; wanted <= 2; wanted++) {
+    int count = 0;
+    for (auto* o : bucket) for (; o; o = o->nextSortObject) count += kind(o) == wanted;
+    if (!count) continue;
+    if (drawn != 0 || !Post_WaterBegin(eye)) return;
 
-  zCRndAlphaSortObject* rest[MAXBUCKETS];
-  for (int i = 0; i < MAXBUCKETS; i++) {
-    zCRndAlphaSortObject* o = bucket[i], ** toWater = &bucket[i], ** toRest = &rest[i];
-    while (o) {
-      zCRndAlphaSortObject* const next = o->nextSortObject;
-      auto**& to = isWater(o) ? toWater : toRest;
-      *to = o;
-      to = &o->nextSortObject;
-      o = next;
+    zCRndAlphaSortObject* rest[MAXBUCKETS];
+    for (int i = 0; i < MAXBUCKETS; i++) {
+      zCRndAlphaSortObject* o = bucket[i], ** toWater = &bucket[i], ** toRest = &rest[i];
+      while (o) {
+        zCRndAlphaSortObject* const next = o->nextSortObject;
+        auto**& to = kind(o) == wanted ? toWater : toRest;
+        *to = o;
+        to = &o->nextSortObject;
+        o = next;
+      }
+      *toWater = nullptr;
+      *toRest = nullptr;
     }
-    *toWater = nullptr;
-    *toRest = nullptr;
+    // the engine draws polygons in heaps, and the last heap when it has seen as many as it knows of
+    const int all = waiting, polys = renderer->xd3d_numAlphaPolys;
+    waiting = count;
+    Hook_SeeThrough(renderer, edx);
+    waiting = all - count;
+    drawn = 0;
+    renderer->xd3d_numAlphaPolys = polys;
+    for (int i = 0; i < MAXBUCKETS; i++) bucket[i] = rest[i];
+    Place here = place;
+    if (wanted == 1) here.sea[3] = -1e6f;
+    Post_WaterEnd(eye, sun, here);
   }
-  // the engine draws polygons in heaps, and the last heap when it has seen as many as it knows of
-  const int all = waiting, polys = renderer->xd3d_numAlphaPolys;
-  waiting = water;
-  Hook_SeeThrough(renderer, edx);
-  waiting = all - water;
-  drawn = 0;
-  renderer->xd3d_numAlphaPolys = polys;
-  for (int i = 0; i < MAXBUCKETS; i++) bucket[i] = rest[i];
-  Post_WaterEnd(eye, sun, place);
 }
 
 void __fastcall SeeThrough_h(void* renderer, void* edx) {

@@ -14,6 +14,8 @@ namespace Gothic_II_Addon {
   const float kCell = 3000;
   // changes with every world. 0 = none
   unsigned Scene_World();
+  // height of the sea: where most of the water is
+  float Scene_Sea();
   // the triangles of one cell. Three points each
   void Scene_Cell(int x, int z, std::vector<ScenePoint>& out);
   // ground where grass grows, one triangle. dense: 1 = a meadow

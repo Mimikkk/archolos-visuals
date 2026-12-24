@@ -14,6 +14,9 @@ static unsigned Key(int x, int z) { return (unsigned)(x + 32768) << 16 | (unsign
 static bool HasHoles(zCMaterial* m) { return m && m->texture && m->texture->hasAlpha; }
 static bool CastsShadow(zCMaterial* m) { return m && m->matGroup != zMAT_GROUP_WATER && m->texture; }
 
+static float g_sea = -1e6f;
+float Scene_Sea() { return Scene_World() ? g_sea : -1e6f; }
+
 // The polygons are in the leaves of the tree of the world. A polygon can be in several of them. The nodes above have coarser ones for the
 // distance, which are left out
 unsigned Scene_World() {
@@ -43,12 +46,20 @@ unsigned Scene_World() {
   }
   std::sort(all.begin(), all.end());
   all.erase(std::unique(all.begin(), all.end()), all.end());
+  // steps of 25 cm. The highest of them with much water: some places have a second sea below the first
+  std::unordered_map<int, float> water;
+  for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex && fabsf(p->polyPlane.normal[1]) > 0.95f) water[(int)floorf(p->vertex[0]->position[1] / 25)] += p->GetArea() / 10000;
+  float most = 0;
+  g_sea = -1e6f;
+  for (auto& w : water) most = std::max(most, w.second);
+  // a world with a little pond has no sea
+  if (most > 40000) for (auto& w : water) if (w.second > most * 0.3f) g_sea = std::max(g_sea, w.first * 25 + 12.5f);
   for (zCPolygon* p : all) {
     if (p->polyNumVert < 3 || !p->vertex || p->flags.portalPoly || p->flags.ghostOccluder || !CastsShadow(p->material)) continue;
     const zVEC3& at = p->vertex[0]->position;
     g_cells[Key((int)floorf(at[0] / kCell), (int)floorf(at[2] / kCell))].push_back(p);
   }
-  Log("world: %u polygons in %u cells, %u ms", (unsigned)all.size(), (unsigned)g_cells.size(), (unsigned)(GetTickCount64() - start));
+  Log("world: %u polygons in %u cells, sea at %.0f (%.0f m2), %u ms", (unsigned)all.size(), (unsigned)g_cells.size(), g_sea, most, (unsigned)(GetTickCount64() - start));
   return number;
 }
 
