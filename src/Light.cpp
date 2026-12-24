@@ -165,8 +165,14 @@ static void CollectLights(zCBspBase* node, const zTBBox3D& box, std::vector<zCVo
 }
 
 // how far a flame shines, 0 = no flame. Many fires have no light, only a brighter ground around them
+static float FlameRangeByName(zCVob* vob);
 static float FlameRange(zCVob* vob) {
   if (!vob->visual || !vob->showVisual) return 0;
+  // flames are particles. Asking for the name of each stone costs more than everything else here
+  if (!zDYNAMIC_CAST<zCParticleFX>(vob->visual)) return 0;
+  return FlameRangeByName(vob);
+}
+static float FlameRangeByName(zCVob* vob) {
   const zSTRING name = vob->visual->GetVisualName();
   const char* text = name.ToChar();
   if (!text) return 0;

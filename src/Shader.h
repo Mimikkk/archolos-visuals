@@ -269,17 +269,28 @@ float3 SoftSky(float2 t, float3 c) {
 
 )HLSL" R"HLSL(
 // Clouds: a ray through a layer of air. The noise says where it is thick, and a second look towards the sun how much light gets there
+// The same kind of noise, made once and read from then on. r: noise, g: noise 17 cells further, for the layer above
+sampler NoiseMap : register(s9);
+float4 PS_NoiseMap(float2 t : TEXCOORD0) : COLOR {
+  float2 cell = floor(t * 256);
+  return float4(Hash(cell), Hash(fmod(cell + 17, 256)), 0, 1);
+}
+float2 Noises(float2 p) {
+  float2 i = floor(p), f = p - i;
+  return tex2Dlod(NoiseMap, float4((i + f * f * (3 - 2 * f) + 0.5) / 256, 0, 0)).rg;
+}
 float Noise3(float2 p, float y) {
   float i = floor(y), f = y - i;
-  return lerp(Noise(p + i * 17.31), Noise(p + i * 17.31 + 17.31), f * f * (3 - 2 * f));
+  float2 two = Noises(p + i * 17);
+  return lerp(two.x, two.y, f * f * (3 - 2 * f));
 }
 // y: height in the same measure as p. Without it a cloud would be a bundle of columns
 float Puffs(float2 p, float y) {
-  return (Noise(p) * 0.50 + Noise3(p * 2.13 + 7.1, y * 2.13) * 0.27 + Noise3(p * 4.7 + 3.7, y * 4.7) * 0.15 + Noise3(p * 10.3 + 1.3, y * 10.3) * 0.08);
+  return (Noises(p).x * 0.50 + Noise3(p * 2.13 + 7.1, y * 2.13) * 0.27 + Noise3(p * 4.7 + 3.7, y * 4.7) * 0.15 + Noise3(p * 10.3 + 1.3, y * 10.3) * 0.08);
 }
 float Thick(float2 p, float h, float cover) {
   // flat below, round above, and fraying out where it gets thin
-  float need = cover + h * h * 0.30 + 0.10 * saturate(0.12 - h) / 0.12, d = Noise(p) * 0.50;
+  float need = cover + h * h * 0.30 + 0.10 * saturate(0.12 - h) / 0.12, d = Noises(p).x * 0.50;
   // even with everything that the finer layers could add there is no cloud here
   [branch] if (d + 0.50 <= need) return 0;
   float y = h * 0.42;
@@ -302,7 +313,7 @@ float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
   for (int i = 0; i < 18; i++) {
     float h = (i + turn) / 18;
     float2 p = base + slant * (1.05 + h * 0.26);
-    float cover = lerp(lerp(0.60, 0.40, Noise(p * 0.21 + 11)), 0.24, Clouds.y);
+    float cover = lerp(lerp(0.60, 0.40, Noises(p * 0.21 + 11).x), 0.24, Clouds.y);
     float d = Thick(p, h, cover);
     [branch] if (d > 0.002) {
       // how much cloud lies towards the sun
@@ -355,7 +366,7 @@ float CloudShade(float3 w) {
   float3 sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
   if (sun.y < 0.04) return 0;
   float2 p = w.xz / 90000 + float2(Clouds.z, Clouds.z * 0.45) + sun.xz / (sun.y + 0.20) * 1.15;
-  float cover = lerp(lerp(0.60, 0.40, Noise(p * 0.21 + 11)), 0.24, Clouds.y);
+  float cover = lerp(lerp(0.60, 0.40, Noises(p * 0.21 + 11).x), 0.24, Clouds.y);
   return smoothstep(0, 0.16, Puffs(p, 0.16) - cover - 0.03);
 }
 
@@ -585,7 +596,7 @@ float4 PS_Ground(float2 t : TEXCOORD0) : COLOR { float d = Raw(t); return Sky(d)
 // Long, calm waves from a few directions that a slow noise bends, so that no pattern shows. xy: slope, z: how high
 float3 Waves(float2 w, float z) {
   float time = Above.w, turn = 0.4, length_ = 520, steep = 0.030;
-  float2 bend = float2(Noise(w / 700 + time * 0.02), Noise(w / 700 + 31.7 - time * 0.02)) * 5;
+  float2 bend = float2(Noises(w / 700 + time * 0.02).x, Noises(w / 700 + 31.7 - time * 0.02).x) * 5;
   float3 sum = 0;
   for (int i = 0; i < 6; i++) {
     float2 dir = float2(cos(turn), sin(turn));
@@ -603,7 +614,7 @@ float3 Waves(float2 w, float z) {
   float near = saturate(1.3 - z / 1400);
   if (near > 0) {
     float2 q = w / 34 + bend * 0.5 + time * float2(0.10, 0.07);
-    sum.xy += (float2(Noise(q), Noise(q + 57.3)) - 0.5) * 0.045 * near;
+    sum.xy += (float2(Noises(q).x, Noises(q + 57.3).x) - 0.5) * 0.045 * near;
   }
   return sum;
 }
@@ -711,6 +722,8 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 #define ReliefLamp More
 // which way is up, seen from the camera
 #define ReliefUp View
+// how many pixels the height map has
+float4 HeightSize : register(c62);
 float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform bool fast) {
   float2 ux = ddx(uv), uy = ddy(uv);
   float3 px = ddx(p), py = ddy(p), n = cross(px, py);
@@ -746,19 +759,26 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
 
   // follow the ray until it is below the surface. It begins above the middle, so that neighbours fit together
   const int STEPS = 14;
-  float2 q = uv - slide * 0.5, qs = slide / STEPS, best = q;
+  // as many steps as there are pixels of the height map on the way. A wall that is seen from the front needs three of them
+  float steps = STEPS, lod = 0;
+  if (fast) {
+    lod = max(0, log2(max(length(ux), length(uy)) * HeightSize.x));
+    steps = clamp(ceil(length(slide) * HeightSize.x / exp2(lod) * 0.8), 3, STEPS);
+  }
+  float2 q = uv - slide * 0.5, qs = slide / steps, best = q;
   float level = 1, before = 0, open = 1;
   for (int i = 0; i < STEPS; i++) {
-    float h = tex2Dgrad(Soft, q, ux, uy).r, under = h - level;
+    float h = fast ? tex2Dlod(Soft, float4(q, 0, lod)).r : tex2Dgrad(Soft, q, ux, uy).r;
+    float under = h - level;
     // the crossing lies between this step and the one before
     float k = saturate(under / max(under + before, 0.0001));
     float hit = open * step(0, under);
     best = lerp(best, q - qs * k, hit);
     open *= 1 - step(0, under);
     before = max(level - h, 0);
-    level -= 1.0 / STEPS;
+    level -= 1.0 / steps;
     q += qs;
-    if (fast) { [branch] if (open < 0.5) break; }
+    if (fast) { [branch] if (open < 0.5 || i + 1.5 > steps) break; }
   }
   best = lerp(best, q, open);
   float4 c = tex2Dgrad(Picture, best, ux, uy), r = tex2Dgrad(Soft, best, ux, uy);
@@ -781,7 +801,8 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float3 side = (to - n * dot(to, n)) / up;
   float2 ls = float2(dot(gu, side), dot(gv, side)) * deep * 0.5;
   float dark = 0;
-  for (int j = 1; j < 5; j++) dark = max(dark, tex2Dgrad(Soft, best + ls * j / 4, ux, uy).r - r.r - j * 0.125);
+  if (fast) { [branch] if (up > 0 && saturate(ReliefSun.w * 0.7 + lamp) > 0.05) for (int m = 1; m < 4; m++) dark = max(dark, tex2Dlod(Soft, float4(best + ls * m / 3, 0, lod)).r - r.r - m * 0.167); }
+  else for (int j = 1; j < 5; j++) dark = max(dark, tex2Dgrad(Soft, best + ls * j / 4, ux, uy).r - r.r - j * 0.125);
   float strong = saturate(ReliefSun.w * 0.7 + lamp);
   float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * 0.16 * part * saturate(Relief.x * 0.6);
   // near things: the picture has no more to show, so its heights are used once more, much smaller
@@ -798,12 +819,12 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   return c;
 }
 float4 PS_Relief(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR { return ReliefColor(light, uv, p, round_, false); }
-// The same with real branches. That kind of shader has to add the fog by itself. rgb: its color, a: is there any. Then: begin, end
+// The same with real branches. That kind of shader has to add the fog by itself. rgb: its color, a: is there any. Then: begin, end, 1 = it counts the way and not only the depth
 float4 FogColor : register(c60);
 float4 FogRange : register(c61);
 float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
   float4 c = ReliefColor(light, uv, p, round_, true);
-  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate((p.z - FogRange.x) / (FogRange.y - FogRange.x)));
+  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
   return c;
 }
 

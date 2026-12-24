@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include "Visuals.h"
 
-#define ZV_VERSION "0.5.0"
+#define ZV_VERSION "0.5.1"
 
 namespace Gothic_II_Addon {
 
@@ -146,6 +146,7 @@ static zCCamera* g_camera = nullptr;
 static bool g_early = false;
 static float g_wetNow = 0;
 static Place g_place{};
+static Lamps g_lamps{};
 static bool g_personShadows = false;
 static View Eye() {
   float x = 90, y = 60;
@@ -162,7 +163,8 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     Post_Begin();
     // the lights for the relief
     const Sun sun = SunNow(camera, 1, 1);
-    const Lamps lamps = LampsNow(camera);
+    g_lamps = LampsNow(camera);
+    const Lamps& lamps = g_lamps;
     const Place place = PlaceNow(camera);
     g_wetNow = place.weather[1];
     g_place = place;
@@ -250,7 +252,7 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
     g_early = true;
     const View eye = Eye();
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
-    const Lamps lamps = LampsNow(*g_camera);
+    const Lamps& lamps = g_lamps;
     const Place place = PlaceNow(*g_camera);
     Post_Early(eye, sun, lamps, place);
     DrawWater((zCRnd_D3D*)renderer, edx, eye, sun, place);
@@ -289,8 +291,13 @@ void __fastcall SkyRain_h(zCSkyLayer* layer, void* edx, zCOLOR color) {
 // The engine can bend trees and bushes in the wind, but hardly anything in the world asks for it. Plants get it only while they are drawn,
 // so nothing of it can get into a saved game
 static bool IsPlant(zCVisual* visual) {
-  // the engine may use an address again for something else, so the name is kept with it
+  // the engine may use an address again for something else, so the name is kept with it, and looked at again every now and then
   static std::unordered_map<zCVisual*, std::pair<std::string, bool>> known;
+  static unsigned calls = 0;
+  if (++calls % 16) {
+    const auto it = known.find(visual);
+    if (it != known.end()) return it->second.second;
+  }
   const zSTRING name = visual->GetVisualName();
   const char* text = name.ToChar();
   if (!text) return false;

@@ -29,7 +29,7 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr;
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
@@ -39,8 +39,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
 enum { VS_SHADOW, VS_GRASS, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -120,6 +120,8 @@ static bool ReliefOn() {
       on = true;
       g_device->SetTexture(1, h.texture);
       g_device->SetPixelShader(g_ps[g_fastRelief ? RELIEFFAST : RELIEF]);
+      const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
+      if (g_fastRelief) g_device->SetPixelShaderConstantF(62, size, 1);
     }
     h.seen = g_picture;
   }
@@ -156,12 +158,13 @@ void Post_Relief(float depth, float gloss, float wet) {
     g_device->SetPixelShaderConstantF(0, numbers, 4);
   }
   if (on && g_fastRelief) {
-    DWORD fog = 0, color = 0, start = 0, end = 0;
+    DWORD fog = 0, color = 0, start = 0, end = 0, way = 0;
+    g_device->GetRenderState(D3DRS_RANGEFOGENABLE, &way);
     g_device->GetRenderState(D3DRS_FOGENABLE, &fog);
     g_device->GetRenderState(D3DRS_FOGCOLOR, &color);
     g_device->GetRenderState(D3DRS_FOGSTART, &start);
     g_device->GetRenderState(D3DRS_FOGEND, &end);
-    const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end };
+    const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end, way ? 1.0f : 0.0f, 0 };
     g_device->SetPixelShaderConstantF(60, numbers, 2);
   }
   if (on == was) return;
@@ -200,7 +203,7 @@ static void DropTextures() {
   Drop(g_depthSurface);
   Drop(g_depth);
   Drop(g_gameDepth);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -475,6 +478,12 @@ static bool Ready() {
   return g_device && !g_broken && (g_vs || Compile());
 }
 
+static void BindNoise() {
+  g_device->SetTexture(9, g_noise);
+  for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(9, s, D3DTADDRESS_WRAP);
+  for (auto s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(9, s, D3DTEXF_LINEAR);
+  g_device->SetSamplerState(9, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+}
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
   Profile_Mark("world");
@@ -483,6 +492,8 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   Profile_Mark("session");
   MakeHeights();
   Profile_Mark("heights");
+  if (!g_noise && SUCCEEDED(g_device->CreateTexture(256, 256, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_noise, nullptr))) PassTo(NOISEMAP, g_copy, g_noise);
+  BindNoise();
   // shadows of the sun. A very low one is taken a little higher, or they would be endless
   float numbers[7][4] = {};
   const float way[3] = { g_sunWay[0], std::max(g_sunWay[1], 0.13f), g_sunWay[2] }, l = sqrtf(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]), high[3] = { way[0] / l, way[1] / l, way[2] / l };
@@ -590,6 +601,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetTexture(2, g_depth);
   g_device->SetTexture(4, g_ground);
   g_device->SetTexture(5, g_bottom);
+  BindNoise();
   s.Finish(WATER, g_copy);
   Profile_Mark("water");
 }
