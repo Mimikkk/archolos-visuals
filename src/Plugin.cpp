@@ -16,7 +16,7 @@
 #include <unordered_map>
 #include "Visuals.h"
 
-#define ZV_VERSION "0.2.0"
+#define ZV_VERSION "0.3.0"
 
 namespace Gothic_II_Addon {
 
@@ -110,7 +110,8 @@ void __fastcall Render_h(void* self, void* edx) {
     ogame->GetWorldTimer()->GetTime(hour, minute);
     if (hour != TestHour()) ogame->SetTime(ogame->GetWorldTimer()->GetDay(), TestHour(), 30);
     // look at the sun
-    if (frames % 60 == 30 && oCNpc::player) {
+    static const bool still = GetEnvironmentVariableA("ZVISUALS_STILL", nullptr, 0) > 0;
+    if (!still && frames % 60 == 30 && oCNpc::player) {
       const zVEC3 at = oCNpc::player->GetPositionWorld();
       oCNpc::player->SetHeadingYWorld(zVEC3(at[0] + g_sunWay[0] * 1000, at[1], at[2] + g_sunWay[2] * 1000));
     }
@@ -143,6 +144,8 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   Hook_WorldRender(world, edx, camera);
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
+  // two moments of the same view show what moves in the wind
+  if (g_testFrame % 300 == 286 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-wind.bmp", g_testFrame / 300); Post_Save(path); }
   // the last picture of each part of a test
   if (g_testFrame % 150 == 148 && ogame && world == ogame->GetGameWorld()) {
     char path[64];

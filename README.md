@@ -20,8 +20,15 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `Colors` | Stronger pale colors, warm lights and cool shadows by day |
 | `Glow` | A soft shine around lights |
 | `SmoothEdges` | Mixes the steps of edges |
-| `AmbientOcclusion` | Soft shade in corners and where things touch |
-| `SoftSky` | Clouds without hard patches |
+| `AmbientOcclusion` | Contact shadows where things stand on the ground, and soft shade in corners |
+| `LampLight` | Lamps, torches and fires light everything around them, pixel by pixel. Fires reach further than in the original |
+| `ReflectedLight` | Surfaces throw their color on what is next to them (global illumination, as far as the picture shows it) |
+| `Water` | Reflections, waves, depth and the shine of the sun |
+| `WetGround` | Rain makes the ground dark and leaves puddles that reflect. They dry in a few minutes |
+| `MorningMist` | Low mist from four to nine in the morning, and a little after rain |
+| `SoftTalks` | The background gets soft during a talk |
+| `Wind` | Trees, bushes and grass move |
+| `SoftSky` | Clouds without hard patches, and brighter stars |
 | `SunRays` | Rays of the sun, and faint ones of the moon |
 | `SunnyAir` | The air takes the color of the sun: gold in the evening |
 | `Shader` | 0 = only the light of the night |
@@ -33,7 +40,7 @@ The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Sh
 | Renderer | |
 |---|---|
 | Direct3D 9, also through DXVK (Vulkan), like GLegacyAltRenderer | everything |
-| GD3D11 | light of the night, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
+| GD3D11 | light of the night, wind, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
 | the original renderer | only the light of the night, not tested |
 
 Tested on one PC (RTX 3060 Laptop, 1920 x 1080): about 60 pictures per second with and without the plugin. `System\zVisuals.log` tells what was found.

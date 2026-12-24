@@ -132,7 +132,35 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   return s;
 }
 
-// ================================================================ torches, fires, spells: the lights that the game itself knows
+// ================================================================ torches, fires, spells: the lights that the game itself knows, and flames
+// Lights are not in the lists of things but in lists of their own, in every leaf of the tree of the world that they reach
+static void CollectLights(zCBspBase* node, const zTBBox3D& box, std::vector<zCVobLight*>& out) {
+  while (node) {
+    for (int j = 0; j < 3; j++) if (node->bbox3D.mins[j] > box.maxs[j] || node->bbox3D.maxs[j] < box.mins[j]) return;
+    if (node->nodeType == zBSP_LEAF) {
+      auto& list = ((zCBspLeaf*)node)->lightVobList;
+      for (int i = 0; i < list.GetNum(); i++) if (list[i]) out.push_back(list[i]);
+      return;
+    }
+    CollectLights(((zCBspNode*)node)->front, box, out);
+    node = ((zCBspNode*)node)->back;
+  }
+}
+
+// how far a flame shines, 0 = no flame. Many fires have no light, only a brighter ground around them
+static float FlameRange(zCVob* vob) {
+  if (!vob->visual || !vob->showVisual) return 0;
+  const zSTRING name = vob->visual->GetVisualName();
+  const char* text = name.ToChar();
+  if (!text) return 0;
+  // particles, not the wood
+  const char* dot = strrchr(text, '.');
+  if (!dot || _stricmp(dot, ".pfx") != 0 || strstr(text, "SMOKE") || strstr(text, "SPARK")) return 0;
+  if (strstr(text, "CANDLE")) return 260;
+  if (strstr(text, "TORCH")) return 600;
+  return strstr(text, "FIRE") || strstr(text, "FLAME") ? 850.0f : 0.0f;
+}
+
 Lamps LampsNow(zCCamera& camera) {
   Lamps l{};
   l.light[0] = g_set.lamps;
@@ -143,41 +171,81 @@ Lamps LampsNow(zCCamera& camera) {
   zVEC3 eye;
   for (int j = 0; j < 3; j++) eye[j] = -(m[0][j] * m[0][3] + m[1][j] * m[1][3] + m[2][j] * m[2][3]);
   zTBBox3D box;
-  for (int j = 0; j < 3; j++) { box.mins[j] = eye[j] - 1800; box.maxs[j] = eye[j] + 1800; }
-  static zCArray<zCVob*> found;
-  found.EmptyList();
+  for (int j = 0; j < 3; j++) { box.mins[j] = eye[j] - 2200; box.maxs[j] = eye[j] + 2200; }
   zCBspTree& tree = ogame->GetGameWorld()->bspTree;
   if (!tree.bspRoot) return l;
-  tree.bspRoot->CollectVobsInBBox3D(found, box);
-  struct Near { float weight; zCVobLight* light; float at[3]; };
+
+  struct Near { float weight; zVEC3 at; float range; Rgb color; };
   static std::vector<Near> list;
   list.clear();
-  for (int i = 0; i < found.GetNum(); i++) {
-    if (found[i]->_GetClassDef() != zCVobLight::classDef) continue;
-    auto* light = (zCVobLight*)found[i];
+  static std::vector<zCVobLight*> lights;
+  lights.clear();
+  CollectLights(tree.bspRoot, box, lights);
+  std::sort(lights.begin(), lights.end());
+  lights.erase(std::unique(lights.begin(), lights.end()), lights.end());
+  for (zCVobLight* light : lights) {
     const zCVobLightData& d = light->lightData;
     if (!d.isTurnedOn || d.range < 50) continue;
-    const zVEC3 p = light->GetPositionWorld();
-    Near n{ 0, light, {} };
+    // very large lights are not lamps but the mood of a whole room
+    const float strong = d.range > 1500 ? 0.4f : 1.0f;
+    // the lamps of the game are almost pure red. Real flames are golden. Other colors, like those of spells, stay
+    Rgb c = { d.lightColor.r * strong, d.lightColor.g * strong, d.lightColor.b * strong };
+    if (c.r > c.b * 3) { c.g = std::max(c.g, c.r * 0.50f); c.b = std::max(c.b, c.r * 0.17f); }
+    list.push_back({ 0, light->GetPositionWorld(), std::min(d.range, 1500.0f), c });
+  }
+
+  const size_t known = list.size();
+  static zCArray<zCVob*> found;
+  found.EmptyList();
+  tree.bspRoot->CollectVobsInBBox3D(found, box);
+  const float seconds = (GetTickCount64() % 3600000) / 1000.0f;
+  for (int i = 0; i < found.GetNum(); i++) {
+    const float range = FlameRange(found[i]);
+    if (range <= 0) continue;
+    zVEC3 at = found[i]->GetPositionWorld();
+    // one fire is made of several things, and some have a light of their own
+    bool twice = false;
+    for (size_t k = 0; k < list.size() && !twice; k++) {
+      const float x = list[k].at[0] - at[0], y = list[k].at[1] - at[1], z = list[k].at[2] - at[2];
+      twice = x * x + y * y + z * z < (k < known ? 200.0f * 200.0f : 130.0f * 130.0f);
+      // the light of the game for a large fire often reaches only three meters
+      if (twice && k < known && list[k].range < range) {
+        list[k].range = range;
+        list[k].color = { std::max(list[k].color.r, 1.0f) * 2.2f, std::max(list[k].color.g * 2.2f, 210.0f), std::max(list[k].color.b * 2.2f, 60.0f) };
+      }
+    }
+    if (twice) continue;
+    const float own = at[0] * 0.013f + at[2] * 0.017f;
+    const float flicker = 0.86f + 0.08f * sinf(seconds * 9.1f + own) + 0.06f * sinf(seconds * 15.7f + own * 2.3f);
+    // the light comes from the flames, not from the ground below
+    at[1] += range > 700 ? 45 : 10;
+    list.push_back({ 0, at, range, { 400 * flicker, 215 * flicker, 85 * flicker } });
+  }
+
+  for (Near& n : list) {
+    const zVEC3 p = n.at;
     for (int j = 0; j < 3; j++) n.at[j] = m[j][0] * p[0] + m[j][1] * p[1] + m[j][2] * p[2] + m[j][3];
     const float away = sqrtf(n.at[0] * n.at[0] + n.at[1] * n.at[1] + n.at[2] * n.at[2]);
-    // nothing of it can be seen
-    if (n.at[2] < -d.range || away > 2600 + d.range) continue;
-    n.weight = away - d.range * 0.5f;
-    list.push_back(n);
+    // behind the camera nothing of it can be seen
+    n.weight = n.at[2] < -n.range ? 1e9f : away - n.range * 0.5f;
   }
   const size_t count = std::min<size_t>(list.size(), 12);
   std::partial_sort(list.begin(), list.begin() + count, list.end(), [](const Near& a, const Near& b) { return a.weight < b.weight; });
   for (size_t i = 0; i < count; i++) {
-    const zCVobLightData& d = list[i].light->lightData;
-    for (int j = 0; j < 3; j++) l.place[i][j] = list[i].at[j];
-    // very large lights are not lamps but the mood of a whole room
-    l.place[i][3] = std::min(d.range, 1500.0f);
+    const Near& n = list[i];
+    for (int j = 0; j < 3; j++) l.place[i][j] = n.at[j];
+    l.place[i][3] = n.range;
     // the last ones fade, so that none of them jumps in or out
-    const float fade = 0.0022f * std::clamp((2200 - list[i].weight) / 700, 0.0f, 1.0f) * (d.range > 1500 ? 0.4f : 1.0f);
-    l.color[i][0] = d.lightColor.r * fade;
-    l.color[i][1] = d.lightColor.g * fade;
-    l.color[i][2] = d.lightColor.b * fade;
+    const float fade = 0.0022f * std::clamp((2100 - n.weight) / 700, 0.0f, 1.0f);
+    l.color[i][0] = n.color.r * fade;
+    l.color[i][1] = n.color.g * fade;
+    l.color[i][2] = n.color.b * fade;
+  }
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
+  static int calls = 0;
+  if (test && ++calls % 140 == 100) {
+    Log("TEST lamps: %d known to the game, %d flames without a light", (int)known, (int)(list.size() - known));
+    for (size_t i = 0; i < std::min<size_t>(count, 5); i++) Log("TEST   range %.0f color %.0f %.0f %.0f, %.0f away", list[i].range, list[i].color.r, list[i].color.g, list[i].color.b, list[i].weight + list[i].range * 0.5f);
   }
   return l;
 }
@@ -237,6 +305,10 @@ Place PlaceNow(zCCamera& camera) {
   // from far away to right behind them
   if (soft > 0.01f) r.weather[2] = distance / soft;
   r.sea[0] = g_set.water;
+  // for tests: ZVISUALS_WET = wet ground, ZVISUALS_TALK = somebody talks three meters away
+  static const bool testWet = GetEnvironmentVariableA("ZVISUALS_WET", nullptr, 0) > 0, testTalk = GetEnvironmentVariableA("ZVISUALS_TALK", nullptr, 0) > 0;
+  if (testWet) r.weather[1] = g_set.wet;
+  if (testTalk) r.weather[2] = 300;
   return r;
 }
 

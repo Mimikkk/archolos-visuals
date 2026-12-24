@@ -230,7 +230,12 @@ float3 SoftSky(float2 t, float3 c) {
 // before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
 float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
-  if (Sky(Raw(t))) c = lerp(c, SoftSky(t, c), saturate(0.85 * More.z));
+  if (Sky(Raw(t))) {
+    float3 even = SoftSky(t, c), star = max(c - even, 0);
+    c = lerp(c, even, saturate(0.85 * More.z));
+    // smoothing takes the stars away. At night they come back, brighter than before
+    c += star * 2.2 * saturate(More.z) * (1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b))));
+  }
   else {
     // shade, but not on what shines by itself
     float4 corner = tex2D(Corner, t);
@@ -265,6 +270,9 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
         float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
         sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1)));
       }
+      // at night everything looks blue, but it is not: a fire shows the real color
+      float night = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b)));
+      self = lerp(self, max(self.r, max(self.g, self.b)) * float3(1, 0.96, 0.9), 0.65 * night * saturate((self.b - self.r) * 4));
       float3 lit = self * sum * Light.x * lerp(1, shade, 0.6);
       c = 1 - (1 - saturate(c)) * (1 - saturate(lit));
     }
@@ -276,6 +284,8 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float3 w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
     float low = exp(-max(w.y - Weather.w, 0) / 320);
     float drift = 0.65 + 0.7 * Noise(w.xz / 900 + Above.w * 0.03) * Noise(w.xz / 310 - Above.w * 0.05);
+    // far away it is even, or the sky gets stripes
+    drift = lerp(drift, 0.8, saturate(length(p) / 5000));
     float mist = saturate((1 - exp(-length(p) / 2600)) * low * drift * Weather.x);
     c = lerp(c, lerp(Above.rgb, float3(0.72, 0.76, 0.82) * max(Above.r, max(Above.g, Above.b)), 0.6), mist * 0.85);
   }
@@ -427,8 +437,21 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
 
   // a talk: what is behind gets soft
   if (Weather.z > 0) {
-    float z = Sky(Raw(t)) ? 100000 : Far(Raw(t));
-    c = lerp(c, soft.rgb, saturate((z / Weather.z - 1.7) * 0.55) * 0.9);
+    float z = Sky(Raw(t)) ? 100000 : Far(Raw(t)), much = saturate((z / Weather.z - 1.7) * 0.55);
+    if (much > 0) {
+      float3 sum = c;
+      float all = 1, turn = frac(52.9829189 * frac(dot(t / Pixel.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
+      for (int i = 0; i < 20; i++) {
+        float s, k;
+        sincos(turn + i * 2.3999632, s, k);
+        float2 q = t + float2(k, s) * Pixel.xy * sqrt((i + 0.5) / 20) * 9 * much;
+        // the people in front do not run into the background
+        float dq = tex2Dlod(Depth, float4(q, 0, 0)).r, w = Sky(dq) || Far(dq) > Weather.z * 1.7 ? 1 : 0;
+        sum += tex2Dlod(Picture, float4(q, 0, 0)).rgb * w;
+        all += w;
+      }
+      c = lerp(c, sum / all, saturate(much * 3));
+    }
   }
 
   // rays. Texture 3 belongs to them now
