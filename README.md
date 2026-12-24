@@ -43,7 +43,8 @@ The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Sh
 
 | Renderer | |
 |---|---|
-| Direct3D 9, also through DXVK (Vulkan), like GLegacyAltRenderer | everything |
+| **Vulkan DXVK 1.10.3** (GLegacyAltRenderer, `Renderer = 5` in `legacyaltrenderer.ini`) | everything. The effects were made and tested with this one |
+| other Direct3D 9 modes of GLegacyAltRenderer, like DXVK 2 | should be the same, not tested |
 | GD3D11 | light of the night, wind, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
 | the original renderer | only the light of the night, not tested |
 
