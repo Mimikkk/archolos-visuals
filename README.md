@@ -23,13 +23,15 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `AmbientOcclusion` | Contact shadows where things stand on the ground, and soft shade in corners |
 | `LampLight` | Lamps, torches and fires light everything around them, pixel by pixel. Fires reach further than in the original |
 | `ReflectedLight` | Surfaces throw their color on what is next to them (global illumination, as far as the picture shows it) |
-| `Water` | Reflections, waves, depth and the shine of the sun |
+| `Water` | Calm waves, soft reflections, a color that depends on the depth, foam at the shore |
 | `WetGround` | Rain makes the ground dark and leaves puddles that reflect. They dry in a few minutes |
 | `MorningMist` | Low mist from four to nine in the morning, and a little after rain |
 | `SoftTalks` | The background gets soft during a talk |
 | `Wind` | Trees, bushes and grass move |
 | `Clouds` | Clouds with volume, lit by the sun, instead of the flat ones of the game. Rain covers the sky |
 | `Relief` | Stones, planks and ground get depth (parallax occlusion), bumps and small shadows. The heights are made from each texture while playing, so texture mods work as well |
+| `SunShadows` | Real shadows of trees, houses and people |
+| `Gloss` | Metal and wet stone shine a little |
 | `SoftSky` | A sky without hard patches, and brighter stars |
 | `SunRays` | Rays of the sun, and faint ones of the moon |
 | `SunnyAir` | The air takes the color of the sun: gold in the evening |

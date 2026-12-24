@@ -16,6 +16,9 @@ namespace Gothic_II_Addon {
   unsigned Scene_World();
   // the triangles of one cell. Three points each
   void Scene_Cell(int x, int z, std::vector<ScenePoint>& out);
+  // ground where grass grows, one triangle. dense: 1 = a meadow
+  struct GrassGround { float p[3][3]; float dense; };
+  void Scene_Grass(int x, int z, std::vector<GrassGround>& out);
   void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out);
   void Scene_Mesh(const void* mesh, std::vector<ScenePoint>& out);
 }

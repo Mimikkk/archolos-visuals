@@ -15,4 +15,9 @@ namespace Gothic_II_Addon {
   void Shadow_PersonEnd(IDirect3DDevice9* device);
   void Shadow_ClearPeople(IDirect3DDevice9* device);
   void Shadow_Drop();
+
+  // Grass.cpp. True: there is some near the camera
+  bool Grass_Near(IDirect3DDevice9* device, const Place& place);
+  void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
+  void Grass_Drop();
 }

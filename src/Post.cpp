@@ -35,11 +35,11 @@ static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow" };
-enum { VS_SHADOW, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass" };
+enum { VS_SHADOW, VS_GRASS, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -65,8 +65,11 @@ struct Heights { IDirect3DTexture9* texture = nullptr; UINT width = 0, height = 
 static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
 static std::vector<IDirect3DTexture9*> g_wanted;
 static unsigned g_picture = 0;
-static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 };
+static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
 static DWORD g_oldNormal = 0, g_oldNormalTransform = 0, g_oldIndex = 0, g_oldTransform = 0, g_oldSampler[5] = {};
+// The game reads its textures in the simplest way, and ground that is seen at a flat angle turns into streaks
+static const D3DSAMPLERSTATETYPE kSharp[3] = { D3DSAMP_MINFILTER, D3DSAMP_MAXANISOTROPY, D3DSAMP_MIPMAPLODBIAS };
+static DWORD g_oldSharp[3] = {};
 static const D3DSAMPLERSTATETYPE kSampler[5] = { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER };
 
 static void DropHeights() {
@@ -137,14 +140,16 @@ static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE t
   if (g_person && device == g_device && Shadow_PersonBegin(device, *g_person)) { Hook_DrawIndexed(device, type, base, lowest, vertices, start, count); Shadow_PersonEnd(device); }
   return hr;
 }
-void Post_ReliefLight(const float sun[4], const float lamp[4]) { memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
+void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]) {
+  memcpy(g_reliefUp, up, 16);
+  memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
 void Post_Relief(float depth, float gloss, float wet) {
   if (g_is11 || g_broken || !g_device || !g_vs || !g_depthSurface) depth = 0;
   const bool was = g_reliefDepth > 0, on = depth > 0;
   g_reliefDepth = depth;
   if (on) {
-    const float numbers[12] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3] };
-    g_device->SetPixelShaderConstantF(0, numbers, 3);
+    const float numbers[16] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
+    g_device->SetPixelShaderConstantF(0, numbers, 4);
   }
   if (on == was) return;
   if (on) {
@@ -156,6 +161,9 @@ void Post_Relief(float depth, float gloss, float wet) {
     g_device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL | 2);
     g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
     g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    const float closer = -0.35f;
+    const DWORD sharp[3] = { D3DTEXF_ANISOTROPIC, 16, *(const DWORD*)&closer };
+    for (int i = 0; i < 3; i++) { g_device->GetSamplerState(0, kSharp[i], &g_oldSharp[i]); g_device->SetSamplerState(0, kSharp[i], sharp[i]); }
     const DWORD wanted[5] = { D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR };
     for (int i = 0; i < 5; i++) { g_device->GetSamplerState(1, kSampler[i], &g_oldSampler[i]); g_device->SetSamplerState(1, kSampler[i], wanted[i]); }
   }
@@ -165,6 +173,7 @@ void Post_Relief(float depth, float gloss, float wet) {
     g_device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldNormalTransform);
     g_device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, g_oldTransform);
     for (int i = 0; i < 5; i++) g_device->SetSamplerState(1, kSampler[i], g_oldSampler[i]);
+    for (int i = 0; i < 3; i++) g_device->SetSamplerState(0, kSharp[i], g_oldSharp[i]);
   }
 }
 
@@ -182,6 +191,7 @@ static void DropTextures() {
   g_size = {};
   DropHeights();
   Shadow_Drop();
+  Grass_Drop();
 }
 
 typedef HRESULT(WINAPI* SceneFn)(IDirect3DDevice9*);
@@ -487,6 +497,27 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   // only the shade, for tests
   if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
   for (int i = 6; i < 9; i++) g_device->SetTexture(i, nullptr);
+  // grass last: it takes the finished color of the ground
+  if (g_set.grass > 0 && place.rain[3] > 0.02f && !Post_ShowShade() && Grass_Near(g_device, place)) {
+    PassTo(GROUND, g_copy, g_ground);
+    IDirect3DSurface9* to = nullptr;
+    g_bottom->GetSurfaceLevel(0, &to);
+    g_device->StretchRect(s.target, nullptr, to, nullptr, D3DTEXF_NONE);
+    Drop(to);
+    g_device->SetTexture(2, nullptr);
+    g_device->SetTexture(4, g_ground);
+    g_device->SetTexture(5, g_bottom);
+    g_device->SetRenderTarget(0, s.target);
+    g_device->SetViewport(&s.view);
+    g_device->SetDepthStencilSurface(g_depthSurface);
+    g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
+    g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.5f) * place.rain[3]);
+    g_device->SetRenderState(D3DRS_ZENABLE, FALSE);
+    g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    g_device->SetDepthStencilSurface(nullptr);
+  }
   if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 

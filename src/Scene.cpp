@@ -22,7 +22,15 @@ unsigned Scene_World() {
   static unsigned number = 0;
   zCBspTree* tree = ogame && ogame->GetGameWorld() ? &ogame->GetGameWorld()->bspTree : nullptr;
   if (!tree || !tree->bspRoot || !tree->leafList || tree->numLeafs <= 0) { known = nullptr; g_cells.clear(); return 0; }
-  if (tree->leafList == known && tree->numPolys == count) return number;
+  // a new world can get the same address as the one before, so some of its polygons are compared as well
+  size_t mark = (size_t)tree->treePolyList * 31 + (size_t)ogame->GetGameWorld();
+  for (int i = 0; i < 64; i++) {
+    const zCBspLeaf& leaf = tree->leafList[(long long)tree->numLeafs * i / 64];
+    mark = mark * 31 + (size_t)(leaf.numPolys > 0 && leaf.polyList ? leaf.polyList[0] : nullptr);
+  }
+  static size_t before = 0;
+  if (tree->leafList == known && tree->numPolys == count && mark == before) return number;
+  before = mark;
   known = tree->leafList;
   count = tree->numPolys;
   number++;
@@ -56,6 +64,43 @@ void Scene_Cell(int x, int z, std::vector<ScenePoint>& out) {
         const float u = p->feature ? p->feature[k]->texu : 0, v = p->feature ? p->feature[k]->texv : 0;
         out.push_back({ at[0], at[1], at[2], u, v, leaf });
       }
+    }
+  }
+}
+
+// how much grass grows on a texture
+static float Dense(zCMaterial* m) {
+  static std::unordered_map<zCTexture*, float> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  zCTexture* texture = m ? m->texture : nullptr;
+  if (!texture || texture->hasAlpha) return 0;
+  const auto it = known.find(texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = texture->GetObjectName();
+  const char* text = name.ToChar();
+  float dense = 0;
+  if (text) {
+    if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
+    else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) dense = 0.5f;
+    if (strstr(text, "TRANS")) dense *= 0.5f;
+    if (strstr(text, "ROOF") || strstr(text, "WALL") || strstr(text, "PATH")) dense = 0;
+  }
+  known[texture] = dense;
+  return dense;
+}
+void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
+  out.clear();
+  const auto cell = g_cells.find(Key(x, z));
+  if (cell == g_cells.end()) return;
+  for (zCPolygon* p : cell->second) {
+    const float dense = fabsf(p->polyPlane.normal[1]) > 0.72f && !p->flags.sectorPoly ? Dense(p->material) : 0;
+    if (dense <= 0) continue;
+    for (int i = 2; i < p->polyNumVert; i++) {
+      GrassGround g{ {}, dense };
+      int n = 0;
+      for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; n++; }
+      out.push_back(g);
     }
   }
 }
