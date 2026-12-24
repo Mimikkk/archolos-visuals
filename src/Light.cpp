@@ -189,31 +189,35 @@ static float FlameRangeByName(zCVob* vob) {
 // How much of a lamp can be seen from the camera, 0 to 1. The glow of the air must not come through walls. Rays from the camera to the lamp
 // and to places around it, a few in each picture, and slow changes, so that it does not switch when somebody walks past
 static float Visible(const zVEC3& lamp, const zVEC3& eye) {
-  struct Seen { float now = -1, goal = 0; ULONGLONG checked = 0, used = 0; };
+  struct Seen { float now = -1, goal = 0; ULONGLONG checked = 0, used = 0; int next = 0, open = 0; };
   static std::unordered_map<unsigned long long, Seen> known;
   static ULONGLONG cleaned = 0;
   static int rays = 0;
   static ULONGLONG frame = 0;
   const ULONGLONG time = GetTickCount64();
+  // one ray crosses a world of 1.5 million polygons, so there are only two in each picture
   if (time != frame) { frame = time; rays = 0; }
   if (time - cleaned > 5000) { cleaned = time; for (auto i = known.begin(); i != known.end();) i = time - i->second.used > 5000 ? known.erase(i) : std::next(i); }
   unsigned long long key = 0;
   for (int j = 0; j < 3; j++) key = key << 21 | ((unsigned long long)(long long)floorf(lamp[j] / 40) & 0x1FFFFF);
   Seen& s = known[key];
-  if (s.now < 0 || (time - s.checked > 120 && rays < 15)) {
+  // five directions, one after the other. What has been found counts when all of them are done, and that takes a while with many lamps
+  if (rays < 2 && time - s.checked > (s.now < 0 ? 0u : 60u)) {
     static const float kAround[5][3] = { { 0, 0, 0 }, { 55, 20, 0 }, { -55, 20, 0 }, { 0, 20, 55 }, { 0, 20, -55 } };
-    int open = 0;
-    for (auto& o : kAround) {
-      const zVEC3 way(lamp[0] + o[0] - eye[0], lamp[1] + o[1] - eye[1], lamp[2] + o[2] - eye[2]);
-      open += !ogame->GetGameWorld()->TraceRayNearestHit(eye, way, (zCVob*)nullptr, zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP | zTRACERAY_FIRSTHIT);
-      rays++;
-    }
-    s.goal = std::min(open / 3.0f, 1.0f);
+    const float* o = kAround[s.next];
+    const zVEC3 way(lamp[0] + o[0] - eye[0], lamp[1] + o[1] - eye[1], lamp[2] + o[2] - eye[2]);
+    const bool open = !ogame->GetGameWorld()->TraceRayNearestHit(eye, way, (zCVob*)nullptr, zTRACERAY_VOB_IGNORE | zTRACERAY_STAT_POLY | zTRACERAY_POLY_IGNORE_TRANSP | zTRACERAY_FIRSTHIT);
+    rays++;
+    s.open += open;
+    // the first one alone decides for a lamp that is new
+    if (s.now < 0) s.now = s.goal = open ? 1.0f : 0.0f;
+    if (++s.next == 5) { s.goal = std::min(s.open / 3.0f, 1.0f); s.next = s.open = 0; }
     s.checked = time;
   }
   const float passed = s.used ? std::min((time - s.used) / 1000.0f, 0.1f) : 0;
   s.used = time;
-  if (s.now < 0) s.now = s.goal;
+  // not looked at yet
+  if (s.now < 0) return 0;
   s.now += std::clamp(s.goal - s.now, -passed * 3, passed * 3);
   return s.now;
 }
