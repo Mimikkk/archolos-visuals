@@ -496,6 +496,8 @@ static bool Ready() {
   return g_device && !g_broken && (g_vs || Compile());
 }
 
+static float g_shore[4] = { -1e6f, -1e6f, 0, 0 };
+static Lamps g_waterLamps{};
 static void BindNoise() {
   g_device->SetTexture(9, g_noise);
   for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(9, s, D3DTADDRESS_WRAP);
@@ -534,6 +536,8 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   g_device->SetPixelShaderConstantF(41, numbers[0], 7);
   g_device->SetTexture(2, g_depth);
   g_device->SetPixelShaderConstantF(8, lamps.light, 25);
+  g_waterLamps = lamps;
+  g_device->SetPixelShaderConstantF(63, g_shore, 1);
   Profile_Mark("shadow maps");
   if (g_set.corners > 0 || g_set.bounce > 0) {
   PassTo(HALF, g_copy, g_half);
@@ -581,6 +585,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 
+void Post_Shore(float sea, float lake) { g_shore[0] = sea; g_shore[1] = lake; }
 void Post_Begin() { if (!g_is11) Profile_Start(g_device); }
 
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
@@ -619,6 +624,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetTexture(2, g_depth);
   g_device->SetTexture(4, g_ground);
   g_device->SetTexture(5, g_bottom);
+  g_device->SetPixelShaderConstantF(8, g_waterLamps.light, 25);
   BindNoise();
   s.Finish(WATER, g_copy);
   Profile_Mark("water");

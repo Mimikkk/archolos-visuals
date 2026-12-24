@@ -16,6 +16,8 @@ namespace Gothic_II_Addon {
   unsigned Scene_World();
   // height of the sea: where most of the water is
   float Scene_Sea();
+  // for tests: the nearest place where land goes below the sea, and the direction to the water
+  bool Scene_Shore(const float near_[3], float at[3], float out[2]);
   // the triangles of one cell. Three points each
   void Scene_Cell(int x, int z, std::vector<ScenePoint>& out);
   // ground where grass grows, one triangle. dense: 1 = a meadow

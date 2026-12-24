@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.6.0"
+#define ZV_VERSION "0.6.1"
 
 namespace Gothic_II_Addon {
 
@@ -177,6 +177,26 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     Post_ReliefLight(light, lamp, up);
   }
   g_early = false;
+  // for tests: ZVISUALS_SHORE = stand at the nearest shore and look down at it
+  static const bool shore = GetEnvironmentVariableA("ZVISUALS_SHORE", nullptr, 0) > 0;
+  if (shore && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() && oCNpc::player && camera.connectedVob) {
+    static float at[3] = {}, out[2] = {};
+    static bool found = false;
+    if (g_testFrame % 150 == 20) {
+      const zVEC3 p = oCNpc::player->GetPositionWorld();
+      const float here[3] = { p[0], p[1], p[2] };
+      found = Scene_Shore(here, at, out);
+      if (found) Log("TEST shore at %.0f %.0f %.0f", at[0], at[1], at[2]);
+    }
+    if (found) {
+      // along the shore, a little on land, the water on the right
+      const float ahead[2] = { out[1], -out[0] }, down = 0.62f, c = cosf(down), s = sinf(down);
+      zMAT4& m = camera.connectedVob->trafoObjToWorld;
+      const float right[3] = { ahead[1], 0, -ahead[0] }, look[3] = { ahead[0] * c, -s, ahead[1] * c }, up[3] = { ahead[0] * s, c, ahead[1] * s };
+      const float eye[3] = { at[0] - ahead[0] * 330 - out[0] * 40, at[1] + 330, at[2] - ahead[1] * 330 - out[1] * 40 };
+      for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
+    }
+  }
   Hook_WorldRender(world, edx, camera);
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
@@ -232,6 +252,18 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
     }
     Log("TEST see-through: %d, of the world %d (%d waiting, %d drawn), water %d, groups %d %d %d %d %d %d %d,%s", all, polys, waiting, drawn, water, groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], names.c_str());
   }
+  // the height of the nearest lake, for its wet shore
+  float lake = -1e6f, nearest = 3500;
+  for (auto* o : bucket) for (; o; o = o->nextSortObject) if (kind(o) == 1) {
+    const zCPolygon* p = ((WorldPoly*)o)->poly;
+    if (!p->vertex || fabsf(p->polyPlane.normal[1]) < 0.95f) continue;
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, away = 0;
+    for (int k = 0; k < p->polyNumVert; k++) for (int c = 0; c < 2; c++) { const float v = p->vertex[k]->position[c * 2]; lo[c] = std::min(lo[c], v); hi[c] = std::max(hi[c], v); }
+    for (int c = 0; c < 2; c++) { const float e = place.world[c * 2][3], d = std::max({ lo[c] - e, e - hi[c], 0.0f }); away += d * d; }
+    away = sqrtf(away);
+    if (away < nearest) { nearest = away; lake = p->vertex[0]->position[1]; }
+  }
+  Post_Shore(place.sea[3], lake);
   if (!water) return;
   for (int wanted = 1; wanted <= 2; wanted++) {
     int count = 0;

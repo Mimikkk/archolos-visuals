@@ -35,6 +35,8 @@ float4 Sea : register(c38);
 float4 Clouds : register(c39);
 // lightning, shadows of the clouds, rings of raindrops, 1 = outdoors
 float4 Rain : register(c40);
+// height of the sea and of the nearest lake
+float4 Shore : register(c63);
 // from the world to the shadow maps: detailed and wide. x: strength
 float4 ShadowNear[3] : register(c41);
 float4 ShadowFar[3] : register(c44);
@@ -477,6 +479,20 @@ float Lit(float3 w, float3 n, float2 pixel) {
   return lerp(wide, near, use);
 }
 
+// a net of thin lines, like foam, with small bubbles
+float Lace(float2 w, float time) {
+  float grain = (Noises(w / 3.4 + time * 0.2).x - 0.5) * 0.26 + (Noises(w / 1.5 + 4.4).x - 0.5) * 0.18;
+  w += (float2(Noises(w / 47 + time * 0.10).x, Noises(w / 43 + 9.1 - time * 0.08).x) - 0.5) * 34;
+  float a = 1 - abs(Noises(w / 23).x * 2 - 1), b = 1 - abs(Noises(w / 9.7 + 3.3).x * 2 - 1), c = Noises(w / 71 + 5.5).x;
+  return saturate(a * a * 0.58 + b * b * 0.42 + (c - 0.5) * 0.5 + grain);
+}
+
+// how high the sea runs up its shore just now, in cm
+float Front(float2 w) {
+  float tide = 0.5 + 0.5 * sin(Above.w * 0.70 + Noises(w / 460).x * 9), torn = Noises(w / 58 + Above.w * 0.03).x * 0.6 + Noises(w / 17).x * 0.3 + Noises(w / 6).x * 0.1;
+  return (1.5 + 13 * tide) * (0.25 + 1.3 * torn);
+}
+
 // before water, smoke and glass are drawn: they are not in the depth map, and what is behind them must not shine through
 float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
@@ -531,6 +547,24 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // lightning
     c *= 1 + Rain.x * Rain.w * 1.6 * clear;
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
+
+    // land that the water has just left is dark and shines a little
+    [branch] if (z < 4500) {
+      float2 over = w.yy - Shore.xy, reach = float2(26 + 16 * sin(Above.w * 0.35 + w.x / 330 + w.z / 410), 7) * (0.6 + 0.8 * Noises(w.xz / 90).x);
+      float2 damp = saturate(1 - over / reach) * step(-9, over);
+      float wetland = smoothstep(0, 0.45, max(damp.x, damp.y)) * (1 - z / 4500);
+      // a thin sheet of the sea runs up the sand and back again, with foam at its front
+      float front = Front(w.xz), sheet = smoothstep(front, front * 0.86, over.x) * step(-9, over.x) * step(0.35, wn.y) * (1 - z / 4500);
+      c *= 1 - float3(0.46, 0.42, 0.38) * wetland;
+      [branch] if (sheet > 0) {
+        float dark = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b))), net = Lace(w.xz, Above.w);
+        float3 air = lerp(dot(Above.rgb, float3(0.4, 0.4, 0.2)), Above.rgb, 0.35) + float3(0.050, 0.064, 0.098) * dark;
+        c = lerp(c, c * float3(0.78, 0.90, 0.92) + air * 0.07, sheet);
+        float edge = smoothstep(0.62, 0.97, over.x / front) * (0.45 + 0.55 * smoothstep(0.15, 0.5, net)), rest = smoothstep(0.52, 0.80, net) * 0.75;
+        c = lerp(c, min(air * lerp(1.15, 1.60, net) + float3(0.13, 0.145, 0.18) * dark, 0.95), sheet * max(edge, rest) * 0.88 * clear);
+      }
+      c += lerp(dot(Above.rgb, kLight), Above.rgb, 0.4) * wetland * (0.03 + 0.30 * pow(1 - saturate(dot(-normalize(p), n)), 3)) * clear;
+    }
 
     // rain: what looks up gets dark and shines, most of all in puddles
     [branch] if (Weather.y > 0) {
@@ -626,16 +660,11 @@ float LakeHeight(float2 w) {
   }
   return sum;
 }
-// a net of thin lines, like foam
-float Lace(float2 w, float time) {
-  w += (float2(Noises(w / 47 + time * 0.10).x, Noises(w / 43 + 9.1 - time * 0.08).x) - 0.5) * 34;
-  float a = 1 - abs(Noises(w / 23).x * 2 - 1), b = 1 - abs(Noises(w / 9.7 + 3.3).x * 2 - 1), c = Noises(w / 71 + 5.5).x;
-  return saturate(a * a * 0.62 + b * b * 0.38 + (c - 0.5) * 0.5);
-}
 float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
   float d = Raw(t), z = Far(d), under = Behind(t);
-  if (Sky(d) || under - z < 0.1 + z * 0.0004) return float4(c, 1);
+  // hardly any water: the ground as it was
+  [branch] if (Sky(d) || under - z < 0.1 + z * 0.0004) return float4(Sky(d) ? c : tex2Dlod(Before, float4(t, 0, 0)).rgb, 1);
   float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
   // waterfalls stay as they are
   float is = smoothstep(0.55, 0.80, ToWorld(n).y);
@@ -667,11 +696,12 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     crest = saturate((w.y - (e.y + ray.y * far_)) / max(tall, 1) * 0.8 + 0.1);
   }
   float3 wave = 0;
-  float px = max(2.5, z * 0.0035);
+  // not too small: the steps of the noise texture would show as dots
+  float px = max(4, z * 0.0035), ps = max(11, z * 0.006);
   [branch] if (sea > 0) {
     // far away the waves are smaller than a pixel. They get flat, or the sea would flicker
     float tall = high * (1 - 0.75 * smoothstep(3000, 14000, z)), h = SeaHeight(w.xz, tall, 4);
-    wave.xy = float2(SeaHeight(w.xz + float2(px, 0), tall, 4) - h, SeaHeight(w.xz + float2(0, px), tall, 4) - h) / px;
+    wave.xy = float2(SeaHeight(w.xz + float2(ps, 0), tall, 4) - h, SeaHeight(w.xz + float2(0, ps), tall, 4) - h) / ps;
   }
   [branch] if (sea < 1) {
     float h = LakeHeight(w.xz);
@@ -680,16 +710,28 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   if (Rain.z > 0 && z < 1500) wave.xy += Rings(w.xz) * 0.16 * Rain.z * (1 - z / 1500);
   float3 bent = FromWorld(normalize(float3(-wave.x, 1, -wave.y)));
 
-  // the ground, moved a little by the waves. Red light gets lost first, deep water has a color of its own
-  float2 q = t - wave.xy * float2(0.22, 0.28) * saturate((under - z) / 150) * saturate(500 / z);
+  // how much light there is. The sky of the night is almost black, but the night is not
+  float day = dot(Above.rgb, float3(0.4, 0.4, 0.2)), night = 1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b)));
+  float3 air = lerp(day.xxx, Above.rgb, 0.35) + float3(0.050, 0.064, 0.098) * night;
+
+  // the ground, moved a little by the waves, and softer the deeper it is
+  float2 q = t - wave.xy * float2(0.12, 0.15) * saturate(down / 40) * saturate(500 / z);
   if (Behind(q) < z) q = t;
   float deep = max(Behind(q) - z, 0);
-  float3 below = tex2Dlod(Before, float4(q, 0, 0)).rgb;
-  float day = dot(Above.rgb, float3(0.4, 0.4, 0.2)), lit = 0.35 + 0.65 * saturate(day * 1.6);
-  float3 body = float3(0.072, 0.108, 0.102) * lit * saturate(day * 2.2) + lerp(day.xxx, Above.rgb, 0.4) * 0.05;
-  // the light that is there tells how bright the water may be: dark in a cave
-  body *= lerp(saturate(dot(c, kLight) * 5), 1, saturate(z / 3000));
-  float3 left = exp(-deep * float3(0.0062, 0.0040, 0.0042));
+  float2 blur = Pixel.xy * (0.5 + 3.5 * saturate(down / 90));
+  float3 below = 0;
+  for (int k = 0; k < 4; k++) {
+    float2 g = q + blur * float2(k < 2 ? -1 : 1, k % 2 == 0 ? -1 : 1);
+    below += tex2Dlod(Before, float4(Behind(g) < z ? q : g, 0, 0)).rgb;
+  }
+  // wet ground is darker from the first drop on: that is what shows where the water begins
+  below *= 0.25 * lerp(1, 0.62, saturate(down / 2.5));
+  // light that the waves gather on the ground
+  float net = Lace(w.xz * 0.55 + wave.xy * 40, Above.w * 1.6);
+  below *= 1 + (smoothstep(0.45, 0.95, net) * 1.3 - 0.25) * saturate(down / 6) * exp(-down / 130) * (0.35 + 0.65 * saturate(Clouds.w));
+
+  float3 body = float3(0.80, 1.07, 1.05) * lerp(dot(air, kLight), air, 0.4) * 0.21;
+  float3 left = exp(-deep * float3(0.0062, 0.0040, 0.0042) - down * float3(0.012, 0.0055, 0.0060));
   // light in the crests
   float3 water = below * left + body * (1 + crest * 1.1 * float3(0.8, 1.15, 1.0)) * (1 - left.g);
 
@@ -725,6 +767,24 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   mirror = lerp(dot(mirror, kLight), mirror, 0.62);
   float strong = 0.02 + lerp(0.72, 0.60, sea) * pow(1 - saturate(dot(-eye, bent)), lerp(3.6, 4.2, sea));
   water = lerp(water, mirror, strong);
+  // in a cave there is less of all this
+  float roomy = lerp(0.5, 1, Rain.w);
+  // Looking straight down there is hardly a mirror, and still a surface can be seen: the side of each wave that is turned to the light shines
+  float3 from_ = ToWorld(SunWay.xyz);
+  float2 light = from_.xz / max(length(from_.xz), 0.001);
+  float side = saturate(0.45 + dot(-wave.xy, light) * 3.2);
+  water += air * (0.04 + 0.22 * side * side) * saturate(down / 3) * roomy;
+  // lamps and fires on the waves
+  [branch] if (Light.z > 0) {
+    float3 lit = 0;
+    for (int m = 0; m < 12; m++) {
+      [branch] if (m >= Light.z) break;
+      float3 v = Lamp[m].xyz - p;
+      float l = length(v), near = saturate(1 - l / max(Lamp[m].w * 1.4, 1));
+      lit += LampColor[m].rgb * near * near * (0.10 + 1.6 * pow(saturate(dot(way, v / max(l, 1))), 24));
+    }
+    water += lit * Light.x;
+  }
   // the sun: a soft path of light with a few sparks
   if (open) {
     float to = saturate(dot(way, SunWay.xyz));
@@ -739,17 +799,20 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     float line_ = saturate(1 - abs(down - at) / (reach * 0.10 + at * 0.16)) * smoothstep(0, 0.2, run) * (1 - smoothstep(0.85, 1, run)) * sea;
     // what a line has passed stays white for a while
     float wake = saturate(1 - (down - at) / (reach * 0.7)) * step(at, down) * (1 - run * 0.6) * sea;
-    foam = smoothstep(0.62 - 0.42 * shore, 0.80 - 0.36 * shore, lace) * shore * lerp(0.55, 1, sea);
+    // near the very edge the same foam as on the sand, or a line would show between them
+    float seam = sea * (1 - smoothstep(0, 9, down)) * saturate(Front(w.xz) / 5);
+    foam = smoothstep(0.62 - 0.36 * shore * (1 - seam * 0.7), 0.80 - 0.32 * shore * (1 - seam * 0.7), lace) * shore * lerp(0.55, 1, sea);
     foam = max(foam, line_ * smoothstep(0.10, 0.42, lace));
     foam = max(foam, wake * smoothstep(0.42, 0.72, lace) * 0.75);
     foam = max(foam, smoothstep(0.74, 1.02, crest + 0.16 * (Noises(w.xz / 1900 + Above.w * 0.02).x - 0.5)) * smoothstep(0.40, 0.68, lace) * 0.85 * sea);
-    float3 white = lerp(day.xxx, Above.rgb, 0.15) * lerp(1.15, 1.55, lace) + SunColor.rgb * 0.12 * saturate(Clouds.w);
-    // no brighter than the light at that place, so that foam does not glow in a cave
-    white *= lerp(saturate(dot(c, kLight) * 6), 1, saturate(z / 3000));
+    // a rim that is always there, right where the water ends
+    float torn = Noises(w.xz / 19 + Above.w * 0.06).x * 0.6 + Noises(w.xz / 6.3 - Above.w * 0.05).x * 0.4;
+    float rim = lerp(0.7, 0.9, sea) + lerp(1.0, 4.2, sea) * torn * (0.75 + 0.25 * sin(Above.w * 0.9 + w.x / 210 + w.z / 260));
+    foam = max(foam, smoothstep(rim, rim * 0.45, down) * lerp(0.50, 0.95, sea) * (0.55 + 0.45 * smoothstep(0.15, 0.5, lace)) * (1 - seam));
+    float3 white = air * lerp(1.15, 1.60, lace) + float3(0.13, 0.145, 0.18) * night + SunColor.rgb * 0.12 * saturate(Clouds.w) * (1 - night);
+    white *= roomy;
     water = lerp(water, min(white, 0.95), saturate(foam) * 0.92 * away);
   }
-  // where it ends it gets clear, not cut
-  water = lerp(below, water, saturate(deep / 4));
   // in the distance the fog of the game takes over
   return float4(lerp(c, water, is * saturate(Sea.x) * (1 - smoothstep(0.35, 0.95, z / View.y))), 1);
 }

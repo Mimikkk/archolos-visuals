@@ -53,14 +53,50 @@ unsigned Scene_World() {
   g_sea = -1e6f;
   for (auto& w : water) most = std::max(most, w.second);
   // a world with a little pond has no sea
-  if (most > 40000) for (auto& w : water) if (w.second > most * 0.3f) g_sea = std::max(g_sea, w.first * 25 + 12.5f);
+  if (most > 40000) {
+    for (auto& w : water) if (w.second > most * 0.3f) g_sea = std::max(g_sea, w.first * 25 + 12.5f);
+    // its exact height: the mean of what lies close to that step
+    double sum = 0, area = 0;
+    for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex && fabsf(p->polyPlane.normal[1]) > 0.95f && fabsf(p->vertex[0]->position[1] - g_sea) < 13) { const double a = p->GetArea(); sum += a * p->vertex[0]->position[1]; area += a; }
+    if (area > 0) g_sea = (float)(sum / area);
+  }
   for (zCPolygon* p : all) {
     if (p->polyNumVert < 3 || !p->vertex || p->flags.portalPoly || p->flags.ghostOccluder || !CastsShadow(p->material)) continue;
     const zVEC3& at = p->vertex[0]->position;
     g_cells[Key((int)floorf(at[0] / kCell), (int)floorf(at[2] / kCell))].push_back(p);
   }
-  Log("world: %u polygons in %u cells, sea at %.0f (%.0f m2), %u ms", (unsigned)all.size(), (unsigned)g_cells.size(), g_sea, most, (unsigned)(GetTickCount64() - start));
+  Log("world: %u polygons in %u cells, sea at %.1f (%.0f m2), %u ms", (unsigned)all.size(), (unsigned)g_cells.size(), g_sea, most, (unsigned)(GetTickCount64() - start));
   return number;
+}
+
+bool Scene_Shore(const float near_[3], float at[3], float out[2]) {
+  if (!Scene_World() || g_sea < -9e5f) return false;
+  float best = 9000.0f * 9000.0f;
+  bool found = false;
+  const int cx = (int)floorf(near_[0] / kCell), cz = (int)floorf(near_[2] / kCell);
+  for (int x = cx - 3; x <= cx + 3; x++) for (int z = cz - 3; z <= cz + 3; z++) {
+    const auto cell = g_cells.find(Key(x, z));
+    if (cell == g_cells.end()) continue;
+    for (zCPolygon* p : cell->second) {
+      const float up = p->polyPlane.normal[1];
+      // a beach, not a wall
+      if (fabsf(up) < 0.88f || fabsf(up) > 0.998f) continue;
+      for (int i = 0; i < p->polyNumVert; i++) {
+        const zVEC3& a = p->vertex[i]->position, & b = p->vertex[(i + 1) % p->polyNumVert]->position;
+        if ((a[1] > g_sea) == (b[1] > g_sea)) continue;
+        const float t = (g_sea - a[1]) / (b[1] - a[1]), px = a[0] + (b[0] - a[0]) * t, pz = a[2] + (b[2] - a[2]) * t;
+        const float d = (px - near_[0]) * (px - near_[0]) + (pz - near_[2]) * (pz - near_[2]);
+        if (d >= best) continue;
+        best = d;
+        at[0] = px; at[1] = g_sea; at[2] = pz;
+        // downhill
+        const float nx = p->polyPlane.normal[0] * (up > 0 ? 1 : -1), nz = p->polyPlane.normal[2] * (up > 0 ? 1 : -1), l = std::max(sqrtf(nx * nx + nz * nz), 0.001f);
+        out[0] = nx / l; out[1] = nz / l;
+        found = true;
+      }
+    }
+  }
+  return found;
 }
 
 void Scene_Cell(int x, int z, std::vector<ScenePoint>& out) {
