@@ -164,6 +164,10 @@ void __fastcall Render_h(void* self, void* edx) {
     int hour = 0, minute = 0;
     ogame->GetWorldTimer()->GetTime(hour, minute);
     if (hour != TestHour()) ogame->SetTime(ogame->GetWorldTimer()->GetDay(), TestHour(), 30);
+    // ZVISUALS_BAG: open the inventory for a second, close it, and again. Its items are drawn in worlds of their own
+    static const bool bag = GetEnvironmentVariableA("ZVISUALS_BAG", nullptr, 0) > 0;
+    if (bag && oCNpc::player && frames > 200 && frames % 100 == 20) { oCNpc::player->OpenInventory(0); Log("TEST inventory open"); }
+    if (bag && oCNpc::player && frames > 200 && frames % 100 == 80) { oCNpc::player->CloseInventory(); Log("TEST inventory closed"); }
     // look at the sun
     static const bool still = GetEnvironmentVariableA("ZVISUALS_STILL", nullptr, 0) > 0;
     if (!still && frames % 60 == 30 && oCNpc::player) {

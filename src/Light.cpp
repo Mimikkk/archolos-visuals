@@ -106,7 +106,7 @@ zCSkyControler_Outdoor* Sky() {
   zCSkyControler* sky = world ? world->activeSkyControler : nullptr;
   static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
   static int wrong = 0;
-  if (test && sky && zCSkyControler::s_activeSkyControler != sky && wrong++ < 5) Log("TEST the active sky belongs to another world");
+  if (test && sky && zCSkyControler::s_activeSkyControler != sky && wrong++ % 100 < 2) Log("TEST the active sky belongs to another world (%d)", wrong);
   return sky ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(sky) : nullptr;
 }
 
