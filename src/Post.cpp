@@ -793,7 +793,7 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   Profile_Mark("final");
   if (s.deep) {
     const float night = 1 - std::clamp((std::max({ place.above[0], place.above[1], place.above[2] }) - 0.14f) / 0.20f, 0.0f, 1.0f);
-    const float strength[3] = { g_set.sparks, g_set.dust, g_set.fireflies * night * place.rain[3] * (1 - place.clouds[1]) * Scene_Green(place.world[0][3], place.world[2][3]) };
+    const float strength[3] = { g_set.sparks, g_set.dust, g_set.fireflies * night * place.rain[3] * (1 - place.clouds[1]) };
     g_device->SetPixelShaderConstantF(41, g_sunNumbers[0], 7);
     g_device->SetTexture(6, g_sunMap);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(6, a, D3DTEXF_POINT);

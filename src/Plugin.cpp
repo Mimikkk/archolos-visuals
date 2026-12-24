@@ -17,7 +17,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.8.0"
+#define ZV_VERSION "0.8.1"
 
 namespace Gothic_II_Addon {
 
@@ -114,6 +114,40 @@ static int TestHour() {
   return hour;
 }
 
+// ZVISUALS_FILM=0|1: all the time off or on, the camera pans slowly, no pictures are saved. Two films of the same places can be put side by side
+static int Film() {
+  static const int film = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("ZVISUALS_FILM", v, sizeof(v)) > 0 ? atoi(v) : -1;
+  }();
+  return film;
+}
+// A camera of its own, the same in every film: behind the place where the player stands, turning slowly.
+// ZVISUALS_LOOK=20,180 = where to look in each place, in degrees. Without it: once around
+static void FilmCamera(zMAT4& m) {
+  static std::vector<float> look = [] {
+    char v[128] = {};
+    GetEnvironmentVariableA("ZVISUALS_LOOK", v, sizeof(v) - 1);
+    std::vector<float> all;
+    for (char* p = strtok(v, ","); p; p = strtok(nullptr, ",")) all.push_back((float)atof(p));
+    return all;
+  }();
+  static zVEC3 last(0, 0, 0), stand(0, 0, 0);
+  static int frames = 0, place = -2;
+  if (!oCNpc::player) return;
+  const zVEC3 at = oCNpc::player->GetPositionWorld();
+  const float x = at[0] - last[0], y = at[1] - last[1], z = at[2] - last[2];
+  // the first place is where the save was made
+  if (x * x + y * y + z * z > 1000.0f * 1000.0f) { frames = 0; place++; Log("TEST film: a new place"); }
+  last = at;
+  if (frames < 90) stand = at;
+  const float part = std::clamp((frames++ - 120) / 490.0f, 0.0f, 1.0f);
+  const float a = place >= 0 && place < (int)look.size() ? look[place] * 0.01745329f - 0.26f * cosf(part * 3.14159f) : part * 6.2831853f;
+  const float s = sinf(a), c = cosf(a), down = 0.13f, cd = cosf(down), sd = sinf(down);
+  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd };
+  const float eye[3] = { stand[0] - s * 330, stand[1] + 95, stand[2] - c * 330 };
+  for (int k = 0; k < 3; k++) { m[k][0] = right[k]; m[k][1] = up[k]; m[k][2] = ahead[k]; m[k][3] = eye[k]; }
+}
 void __fastcall Render_h(void*, void*);
 static auto Hook_Render = Union::CreateHook((void*)0x006C86A0, &Render_h, Union::HookType::Hook_Detours);
 void __fastcall Render_h(void* self, void* edx) {
@@ -144,6 +178,7 @@ void __fastcall Render_h(void* self, void* edx) {
     // measuring needs the effects all the time
     static const bool always = GetEnvironmentVariableA("ZVISUALS_PROFILE", nullptr, 0) > 0;
     on = frames++ / 150 % 2 == 1 || always;
+    if (Film() >= 0) on = Film() == 1;
   }
   Use(on);
   Hook_Render(self, edx);
@@ -164,6 +199,13 @@ static View Eye() {
 void __fastcall WorldRender_h(void*, void*, zCCamera&);
 static auto Hook_WorldRender = Union::CreateHook((void*)0x00621700, &WorldRender_h, Union::HookType::Hook_Detours);
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
+  zMAT4 before{};
+  zCVob* const eyes = Film() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
+  if (eyes) {
+    zMAT4& m = eyes->trafoObjToWorld;
+    before = m;
+    FilmCamera(m);
+  }
   // items in the inventory are drawn in small worlds of their own
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
@@ -207,6 +249,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   Hook_WorldRender(world, edx, camera);
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
+  if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
   // two moments of the same view show what moves in the wind
   if (g_testFrame % 300 == 286 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-wind.bmp", g_testFrame / 300); Post_Save(path); }
   // the last picture of each part of a test

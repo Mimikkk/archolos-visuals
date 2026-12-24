@@ -152,20 +152,61 @@ void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
   }
 }
 
-float Scene_Green(float x, float z) {
-  static std::unordered_map<unsigned, float> known;
-  static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
-  if (!world) return 0;
-  const int cx = (int)floorf(x / kCell), cz = (int)floorf(z / kCell);
-  const auto it = known.find(Key(cx, cz));
-  if (it != known.end()) return it->second;
-  double area = 0;
-  for (int i = cx - 1; i <= cx + 1; i++) for (int j = cz - 1; j <= cz + 1; j++) {
-    const auto cell = g_cells.find(Key(i, j));
-    if (cell != g_cells.end()) for (zCPolygon* p : cell->second) if (fabsf(p->polyPlane.normal[1]) > 0.6f) area += Dense(p->material) * p->GetArea();
+void Scene_Forest(int x, int z, std::vector<ForestSpot>& out) {
+  out.clear();
+  std::vector<GrassGround> ground;
+  Scene_Grass(x, z, ground);
+  if (ground.empty() || !ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->bspTree.bspRoot) return;
+  // trees: high things with leaves, and leaves that belong to the world itself
+  const float kNear = 1300;
+  struct Leaves { float x, y, z, much; };
+  std::vector<Leaves> trees;
+  static zCArray<zCVob*> found;
+  found.EmptyList();
+  const zVEC3 low(x * kCell - kNear, -1e6f, z * kCell - kNear), high((x + 1) * kCell + kNear, 1e6f, (z + 1) * kCell + kNear);
+  zTBBox3D box;
+  for (int i = 0; i < 3; i++) { box.mins[i] = low[i]; box.maxs[i] = high[i]; }
+  ogame->GetGameWorld()->bspTree.bspRoot->CollectVobsInBBox3D(found, box);
+  for (int i = 0; i < found.GetNum(); i++) {
+    zCVob* v = found[i];
+    if (!v || !v->visual || v->type == zVOB_TYPE_ITEM || v->type == zVOB_TYPE_NSC || v->bbox3D.maxs[1] - v->bbox3D.mins[1] < 450) continue;
+    auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(v->visual);
+    if (!mesh) continue;
+    bool leaves = false;
+    for (int s = 0; s < mesh->numSubMeshes; s++) leaves |= HasHoles(mesh->subMeshList[s].material);
+    if (leaves) trees.push_back({ (v->bbox3D.mins[0] + v->bbox3D.maxs[0]) / 2, v->bbox3D.maxs[1], (v->bbox3D.mins[2] + v->bbox3D.maxs[2]) / 2, 1 });
   }
-  return known[Key(cx, cz)] = (float)std::min(area / (kCell * kCell * 2), 1.0);
+  for (int i = x - 1; i <= x + 1; i++) for (int j = z - 1; j <= z + 1; j++) {
+    const auto cell = g_cells.find(Key(i, j));
+    if (cell == g_cells.end()) continue;
+    for (zCPolygon* p : cell->second) if (HasHoles(p->material)) {
+      const zVEC3& at = p->vertex[0]->position;
+      if (at[0] > low[0] && at[0] < high[0] && at[2] > low[2] && at[2] < high[2]) trees.push_back({ at[0], at[1], at[2], 0.1f });
+    }
+  }
+  unsigned n = (unsigned)(x * 7919 + z * 104729) | 1;
+  auto chance = [&] { n = n * 1664525u + 1013904223u; return (n >> 8) / 16777216.0f; };
+  float rest = 0;
+  for (const GrassGround& g : ground) {
+    const float a[3] = { g.p[1][0] - g.p[0][0], g.p[1][1] - g.p[0][1], g.p[1][2] - g.p[0][2] }, b[3] = { g.p[2][0] - g.p[0][0], g.p[2][1] - g.p[0][1], g.p[2][2] - g.p[0][2] };
+    const float c[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    // one for nine square meters
+    const float wanted = 0.5f * sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) / 90000 + rest;
+    const int count = (int)wanted;
+    rest = wanted - count;
+    for (int i = 0; i < count && out.size() < 250; i++) {
+      float s = chance(), t = chance();
+      if (s + t > 1) { s = 1 - s; t = 1 - t; }
+      const ForestSpot at{ g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };
+      if (at.y < Scene_Sea() + 250) continue;
+      float around = 0;
+      for (const Leaves& l : trees) {
+        const float dx = l.x - at.x, dz = l.z - at.z;
+        if (l.y > at.y + 300 && l.y < at.y + 4000 && dx * dx + dz * dz < kNear * kNear) around += l.much;
+      }
+      if (around >= 2.5f) out.push_back(at);
+    }
+  }
 }
 
 void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out) {

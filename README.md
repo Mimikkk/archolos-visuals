@@ -25,7 +25,7 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `GlowingAir` | The air around torches, fires and spells glows, with smoke and dust in it (volumetric light) |
 | `Sparks` | Sparks rise from fires and torches, spells have glitter around them |
 | `Dust` | Dust in the light of lamps and in the sun |
-| `Fireflies` | At night above grass, when it does not rain. They light the ground below them |
+| `Fireflies` | At night in forests, when it does not rain. They stay close to the ground and light it |
 | `HeatHaze` | The air above fires shimmers |
 | `FireShadows` | The three nearest fires throw shadows that dance with the flames |
 | `InsideLight` | Caves and houses are a little brighter |

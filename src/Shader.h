@@ -1027,7 +1027,7 @@ float4 PS_Shade(float2 t : TEXCOORD0) : COLOR { return float4(tex2D(Picture, t).
 float4 SparkSet : register(c49);
 float4 SparkKind : register(c66);
 float Sin01(float a) { return 0.5 + 0.5 * sin(a); }
-void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 color : TEXCOORD1, out float4 at : TEXCOORD2) {
+void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, float3 root : TEXCOORD1, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 color : TEXCOORD1, out float4 at : TEXCOORD2) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w), p = 0, w = 0;
   float time = Above.w, size = 0;
   color = 0;
@@ -1074,14 +1074,11 @@ void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, out float4 o : POSIT
     float to = saturate(dot(normalize(p), SunWay.xyz));
     color.a = flash * rim * saturate((p.z - 25) / 40) * SparkSet.y * (0.10 + 0.9 * to * to * to) * 0.55;
   } else {
-    float3 box = float3(2400, 260, 2400);
-    float2 way = float2(sin(time * 0.31 + seed.x * 40) * 110 + sin(time * 0.83 + seed.y * 30) * 35, cos(time * 0.27 + seed.z * 40) * 110 + cos(time * 0.71 + seed.w * 30) * 35);
-    w.xz = (frac(seed.xy + (way - eye.xz) / box.xz) - 0.5) * box.xz;
-    // the height belongs to the world as well, not to the player, who jumps and gets knocked about. Only which ones are seen depends on the player
-    float low = Weather.w - 70, high = frac(seed.z + (25 * sin(time * 0.9 + seed.w * 20) - low) / 330);
-    w.y = low + high * 330 - eye.y;
+    // each firefly has a place on the ground of the forest and stays close to it, high enough for a slope
+    float2 way = float2(sin(time * 0.31 + seed.x * 40) * 34 + sin(time * 0.83 + seed.y * 30) * 14, cos(time * 0.27 + seed.z * 40) * 34 + cos(time * 0.71 + seed.w * 30) * 14);
+    w = root + float3(way.x, 70 + 120 * seed.z + 12 * sin(time * 0.9 + seed.w * 20), way.y) - eye;
     p = FromWorld(w);
-    float blink = pow(Sin01(time * (0.8 + 0.7 * seed.w) + seed.x * 60), 2) * saturate((0.5 - max(abs(w.x), abs(w.z)) / box.x) * 6) * saturate((0.5 - abs(high - 0.5)) * 5);
+    float blink = pow(Sin01(time * (0.8 + 0.7 * seed.w) + seed.x * 60), 2) * saturate((3000 - length(w)) / 600);
     color.rgb = float3(0.72, 1.0, 0.30) * blink * SparkSet.y;
     size = SparkSet.x < 2.5 ? 130 : 1.6;
   }
