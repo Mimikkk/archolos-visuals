@@ -9,6 +9,7 @@
 #include <ZenGin/zGothicAPI.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include "Visuals.h"
 
 namespace Gothic_II_Addon {
@@ -129,6 +130,56 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   }
   else s.rays = 0;
   return s;
+}
+
+// ================================================================ torches, fires, spells: the lights that the game itself knows
+Lamps LampsNow(zCCamera& camera) {
+  Lamps l{};
+  l.light[0] = g_set.lamps;
+  l.light[1] = g_set.bounce;
+  if (g_set.lamps <= 0 || !ogame || !ogame->GetGameWorld()) return l;
+  const zMAT4& m = camera.camMatrix;
+  // the place of the camera: the matrix turns and moves the world in front of it
+  zVEC3 eye;
+  for (int j = 0; j < 3; j++) eye[j] = -(m[0][j] * m[0][3] + m[1][j] * m[1][3] + m[2][j] * m[2][3]);
+  zTBBox3D box;
+  for (int j = 0; j < 3; j++) { box.mins[j] = eye[j] - 1800; box.maxs[j] = eye[j] + 1800; }
+  static zCArray<zCVob*> found;
+  found.EmptyList();
+  zCBspTree& tree = ogame->GetGameWorld()->bspTree;
+  if (!tree.bspRoot) return l;
+  tree.bspRoot->CollectVobsInBBox3D(found, box);
+  struct Near { float weight; zCVobLight* light; float at[3]; };
+  static std::vector<Near> list;
+  list.clear();
+  for (int i = 0; i < found.GetNum(); i++) {
+    if (found[i]->_GetClassDef() != zCVobLight::classDef) continue;
+    auto* light = (zCVobLight*)found[i];
+    const zCVobLightData& d = light->lightData;
+    if (!d.isTurnedOn || d.range < 50) continue;
+    const zVEC3 p = light->GetPositionWorld();
+    Near n{ 0, light, {} };
+    for (int j = 0; j < 3; j++) n.at[j] = m[j][0] * p[0] + m[j][1] * p[1] + m[j][2] * p[2] + m[j][3];
+    const float away = sqrtf(n.at[0] * n.at[0] + n.at[1] * n.at[1] + n.at[2] * n.at[2]);
+    // nothing of it can be seen
+    if (n.at[2] < -d.range || away > 2600 + d.range) continue;
+    n.weight = away - d.range * 0.5f;
+    list.push_back(n);
+  }
+  const size_t count = std::min<size_t>(list.size(), 12);
+  std::partial_sort(list.begin(), list.begin() + count, list.end(), [](const Near& a, const Near& b) { return a.weight < b.weight; });
+  for (size_t i = 0; i < count; i++) {
+    const zCVobLightData& d = list[i].light->lightData;
+    for (int j = 0; j < 3; j++) l.place[i][j] = list[i].at[j];
+    // very large lights are not lamps but the mood of a whole room
+    l.place[i][3] = std::min(d.range, 1500.0f);
+    // the last ones fade, so that none of them jumps in or out
+    const float fade = 0.0022f * std::clamp((2200 - list[i].weight) / 700, 0.0f, 1.0f) * (d.range > 1500 ? 0.4f : 1.0f);
+    l.color[i][0] = d.lightColor.r * fade;
+    l.color[i][1] = d.lightColor.g * fade;
+    l.color[i][2] = d.lightColor.b * fade;
+  }
+  return l;
 }
 
 } // namespace Gothic_II_Addon

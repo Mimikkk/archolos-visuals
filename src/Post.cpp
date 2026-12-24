@@ -29,8 +29,8 @@ static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 static IDirect3DVertexShader9* g_vs = nullptr;
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -121,23 +121,36 @@ std::string ShaderSource() {
   return source;
 }
 
-static bool Compile() {
+// Compiling takes two seconds. A thread does it while the game starts, so that nothing stands still later
+struct Code { ID3DBlob* blob = nullptr; HRESULT hr = E_FAIL; std::string errors; };
+static Code g_code[SHADERS + 1];
+static HANDLE g_compiler = nullptr;
+static DWORD WINAPI CompileAll(void*) {
   HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
   auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
-  if (!compile) return Fail("d3dcompiler_47.dll is missing", E_FAIL);
   const std::string source = ShaderSource();
-
-  auto build = [&](const char* entry, const char* target, auto make) {
-    ID3DBlob* code = nullptr, * errors = nullptr;
-    HRESULT hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
-    if (FAILED(hr)) Log("%s: %s", entry, errors ? (const char*)errors->GetBufferPointer() : "?");
-    else hr = make((const DWORD*)code->GetBufferPointer());
-    Drop(code);
+  for (int i = 0; i <= SHADERS; i++) {
+    Code& c = g_code[i];
+    if (!compile) { c.errors = "d3dcompiler_47.dll is missing"; continue; }
+    ID3DBlob* errors = nullptr;
+    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : "VS", i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
+    if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(errors);
-    return SUCCEEDED(hr) || Fail(entry, hr);
-  };
-  if (!build("VS", "vs_3_0", [&](const DWORD* c) { return g_device->CreateVertexShader(c, &g_vs); })) return false;
-  for (int i = 0; i < SHADERS; i++) if (!build(kPixelShaders[i], "ps_3_0", [&](const DWORD* c) { return g_device->CreatePixelShader(c, &g_ps[i]); })) return false;
+  }
+  return 0;
+}
+void Post_Start() { g_compiler = CreateThread(nullptr, 0, CompileAll, nullptr, 0, nullptr); }
+
+static bool Compile() {
+  if (g_compiler) { WaitForSingleObject(g_compiler, INFINITE); CloseHandle(g_compiler); g_compiler = nullptr; }
+  for (int i = 0; i <= SHADERS; i++) {
+    Code& c = g_code[i];
+    HRESULT hr = c.hr;
+    if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : "VS", c.errors.c_str());
+    else if (i < SHADERS) hr = g_device->CreatePixelShader((const DWORD*)c.blob->GetBufferPointer(), &g_ps[i]);
+    else hr = g_device->CreateVertexShader((const DWORD*)c.blob->GetBufferPointer(), &g_vs);
+    if (FAILED(hr)) return Fail("compile", hr);
+  }
   const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 16, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
   const HRESULT hr = g_device->CreateVertexDeclaration(layout, &g_layout);
   return SUCCEEDED(hr) || Fail("vertex layout", hr);
@@ -254,27 +267,34 @@ static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, f
   Pass(g_ps[shader], from, s, stepX, stepY);
   s->Release();
 }
+bool Post_ShowShade();
 static bool Ready() {
   if (!g_searched) FindDevice();
   return g_device && !g_broken && (g_vs || Compile());
 }
 
-void Post_Early(const View& eye, const Sun& sun) {
-  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0)) return;
+void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps) {
+  if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0)) return;
   Session s(eye, sun);
   if (!s.ready || !s.deep) return;
   g_device->SetTexture(2, g_depth);
-  PassTo(CORNER, g_corner[1], g_corner[0]);
+  g_device->SetPixelShaderConstantF(8, lamps.light, 25);
+  PassTo(CORNER, g_copy, g_corner[0]);
   PassTo(CORNERBLUR, g_corner[0], g_corner[1], 1, 0);
   PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 1);
+  // once more with wider steps, for the noise in the reflected light
+  PassTo(CORNERBLUR, g_corner[0], g_corner[1], 2, 0);
+  PassTo(CORNERBLUR, g_corner[1], g_corner[0], 0, 2);
   g_device->SetTexture(3, g_corner[0]);
-  s.Finish(EARLY, g_copy);
+  // only the shade, for tests
+  if (Post_ShowShade()) s.Finish(SHADE, g_corner[0]); else s.Finish(EARLY, g_copy);
 }
 
 void Post_Late(const View& eye, const Sun& sun) {
   const bool ready = Ready();
   if (g_is11) { Post11_Late(); return; }
   if (!ready) return;
+  if (Post_ShowShade()) return;
   Sun seen = sun;
   if (!g_depthSurface) seen.rays = 0;
   Session s(eye, seen);
@@ -298,6 +318,7 @@ void Post_Late(const View& eye, const Sun& sun) {
   s.Finish(FINAL, picture);
 }
 
+bool Post_ShowShade() { static const bool show = GetEnvironmentVariableA("ZVISUALS_SHADE", nullptr, 0) > 0; return show; }
 void Post_Save(const char* path) {
   if (!g_searched) FindDevice();
   if (!g_device) return;

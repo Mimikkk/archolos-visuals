@@ -109,7 +109,7 @@ static bool Prepare() {
   const char* const names[SHADERS] = { "PS_Small", "PS_Blur", "PS_Final" };
   for (int i = 0; i < SHADERS; i++) if (!build(names[i], "ps_4_0", [&](const void* c, size_t n) { return g_device->CreatePixelShader(c, n, nullptr, &g_ps[i]); })) return false;
 
-  D3D11_BUFFER_DESC b{ 128, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+  D3D11_BUFFER_DESC b{ 528, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
   D3D11_SAMPLER_DESC s{};
   s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; s.ComparisonFunc = D3D11_COMPARISON_NEVER; s.MaxLOD = D3D11_FLOAT32_MAX;
   D3D11_RASTERIZER_DESC r{};
@@ -128,7 +128,7 @@ static void Pass(int shader, const Picture& from, const Picture* soft, ID3D11Ren
   to->GetResource(&target);
   ((ID3D11Texture2D*)target)->GetDesc(&out);
   target->Release();
-  const float numbers[32] = { 1.0f / in.Width, 1.0f / in.Height, stepX, stepY, g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), 0, 0, 0, 0, 0, 0, NightNow() };
+  const float numbers[132] = { 1.0f / in.Width, 1.0f / in.Height, stepX, stepY, g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), 0, 0, 0, 0, 0, 0, NightNow() };
   g_context->UpdateSubresource(g_numbers, 0, nullptr, numbers, 0, 0);
   ID3D11ShaderResourceView* none[2] = {}, * read[2] = { from.read, soft ? soft->read : nullptr };
   g_context->PSSetShaderResources(0, 2, none);

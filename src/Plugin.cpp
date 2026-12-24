@@ -9,6 +9,7 @@
 #include <Union/Hook.h>
 #include <ZenGin/zGothicAPI.h>
 #include <algorithm>
+#include <intrin.h>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -64,8 +65,10 @@ static void ReadSettings() {
   g_wanted.sky = percent("SoftSky");
   g_wanted.rays = percent("SunRays");
   g_wanted.air = percent("SunnyAir");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
-      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100);
+  g_wanted.lamps = percent("LampLight");
+  g_wanted.bounce = percent("ReflectedLight");
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+      g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -138,16 +141,16 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   g_camera = nullptr;
 }
 
-// zCRnd_D3D::RenderAlphaSortList: water, smoke, glass
+// zCRnd_D3D::RenderAlphaSortList: water, smoke, glass. The sky calls it four times before anything of the world is there. The call that
+// counts is the one at the end of zCWorld::Render
 void __fastcall SeeThrough_h(void*, void*);
 static auto Hook_SeeThrough = Union::CreateHook((void*)0x00650A60, &SeeThrough_h, Union::HookType::Hook_Detours);
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
-  if (g_camera) {
+  if (g_camera && (unsigned)_ReturnAddress() == 0x00621847) {
     const View eye = Eye();
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
-    // once for each picture
-    g_camera = nullptr;
-    Post_Early(eye, sun);
+    const Lamps lamps = LampsNow(*g_camera);
+    Post_Early(eye, sun, lamps);
   }
   Hook_SeeThrough(renderer, edx);
 }
@@ -156,5 +159,6 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
 
 BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID) {
   if (reason == DLL_PROCESS_ATTACH && GetGameVersion() != Engine_G2A) return FALSE;
+  if (reason == DLL_PROCESS_ATTACH) Gothic_II_Addon::Post_Start();
   return TRUE;
 }

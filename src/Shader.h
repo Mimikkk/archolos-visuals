@@ -18,6 +18,11 @@ float4 SunPlace : register(c5);
 float4 SunColor : register(c6);
 // the direction to it, seen from the camera
 float4 SunWay : register(c7);
+// strength of the lamps, strength of the light that is thrown back
+float4 Light : register(c8);
+// place seen from the camera, range
+float4 Lamp[12] : register(c9);
+float4 LampColor[12] : register(c21);
 sampler Depth : register(s2);
 sampler Corner : register(s3);
 sampler Picture : register(s0);
@@ -50,49 +55,68 @@ float Raw(float2 t) { return tex2Dlod(Depth, float4(t, 0, 0)).r; }
 bool Sky(float d) { return d >= 0.99999; }
 float3 Place(float2 t, float z) { return float3((t.x * 2 - 1) * View.z, (1 - t.y * 2) * View.w, 1) * z; }
 
-// ambient occlusion: how much of the space above a place is taken by something else. Half size, smoothed afterwards
-float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
-  float d = Raw(t);
-  if (Sky(d)) return 1;
-  float z = Far(d);
-  float3 p = Place(t, z);
-  // the surface, from the nearer neighbour on each side, so that edges do not bend it
-  float2 px = Pixel.xy;
+// the surface at a place, from the nearer neighbour on each side, so that edges do not bend it
+float3 Surface(float2 t, float2 px, float z, float3 p) {
   float zl = Far(Raw(t - float2(px.x, 0))), zr = Far(Raw(t + float2(px.x, 0))), zu = Far(Raw(t - float2(0, px.y))), zd = Far(Raw(t + float2(0, px.y)));
   float3 dx = abs(zr - z) < abs(z - zl) ? Place(t + float2(px.x, 0), zr) - p : p - Place(t - float2(px.x, 0), zl);
   float3 dy = abs(zd - z) < abs(z - zu) ? Place(t + float2(0, px.y), zd) - p : p - Place(t - float2(0, px.y), zu);
   float3 n = normalize(cross(dx, dy));
-  if (dot(n, p) > 0) n = -n;
-
-  // 70 cm around the place, but never more than a tenth of the screen
-  const float reach = 70;
-  float size = min(reach / (z * View.w * 2), 0.10);
-  float turn = frac(52.9829189 * frac(dot(t / px, float2(0.06711056, 0.00583715)))) * 6.2831853;
-  float sum = 0;
-  for (int i = 0; i < 12; i++) {
-    float s, c;
-    sincos(turn + i * 2.3999632, s, c);
-    float2 q = t + float2(c * View.w / View.z, s) * size * sqrt((i + 0.6) / 12);
-    float3 v = Place(q, Far(Raw(q))) - p;
-    float l = max(length(v), 0.01);
-    sum += saturate(dot(v, n) / l - 0.12 - 1.5 / l) * saturate(1 - l / (reach * 1.6));
-  }
-  // far away the fog takes over
-  float shade = saturate(sum / 12 * 2.6) * saturate(1.5 - z / 5000);
-  return float4((1 - shade).xxx, saturate(z / 10000));
+  return dot(n, p) > 0 ? -n : n;
 }
 
-// smooths the shade along one direction, but not across edges
+// Half size, smoothed afterwards. Alpha: how much light reaches a place, in two sizes: close, where things stand on the ground (contact
+// shadow), and wide, in corners and under tables (ambient occlusion). Color: light that the surroundings throw back (global illumination)
+float4 PS_Corner(float2 t : TEXCOORD0) : COLOR {
+  float d = Raw(t);
+  if (Sky(d)) return float4(0, 0, 0, 1);
+  float z = Far(d);
+  float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
+  float2 flat_ = float2(View.w / View.z, 1);
+  float turn = frac(52.9829189 * frac(dot(t / Pixel.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
+  float close = 0, wide = 0;
+  float3 back = 0;
+  for (int i = 0; i < 10; i++) {
+    float s, c;
+    sincos(turn + i * 2.3999632, s, c);
+    // 30 cm around the place
+    float2 q = t + float2(c, s) * flat_ * min(30 / (z * View.w * 2), 0.06) * ((i + 0.7) / 10);
+    float3 v = Place(q, Far(Raw(q))) - p;
+    float l = max(length(v), 0.01);
+    close += saturate(dot(v, n) / l - 0.08 - 0.4 / l) * saturate(1.4 - l / 32);
+  }
+  for (int j = 0; j < 14; j++) {
+    float s, c;
+    sincos(turn + 1.3 + j * 2.3999632, s, c);
+    // up to three meters
+    float r = sqrt((j + 0.6) / 14);
+    float2 q = t + float2(c, s) * flat_ * min(300 / (z * View.w * 2), 0.28) * r * r;
+    float dq = Raw(q);
+    float3 v = Place(q, Far(dq)) - p;
+    float l = max(length(v), 0.01);
+    float facing = saturate(dot(v, n) / l - 0.06);
+    wide += facing * saturate(1.25 - l / 130);
+    // what is seen from here sends its color
+    float3 light = tex2Dlod(Picture, float4(q, 0, 0)).rgb;
+    back += Sky(dq) ? 0 : light * light * facing * saturate(1.15 - l / 340);
+  }
+  // far away the fog takes over
+  float seen = saturate(1.6 - z / 6000);
+  float shade = (1 - saturate(close / 10 * 2.4) * 0.75) * (1 - saturate(wide / 14 * 2.2) * 0.65);
+  return float4(back / 14 * 3.2 * seen, lerp(1, shade, seen));
+}
+
+// smooths along one direction, but not across edges
 float4 PS_CornerBlur(float2 t : TEXCOORD0) : COLOR {
-  float4 m = tex2D(Picture, t);
-  float sum = m.r, all = 1;
+  float4 sum = tex2D(Picture, t);
+  float d = Raw(t), z = Far(d), all = 1;
+  if (Sky(d)) return sum;
   for (int i = -4; i <= 4; i++) {
-    float4 c = tex2Dlod(Picture, float4(t + Pixel.xy * Pixel.zw * i, 0, 0));
-    float w = i == 0 ? 0 : exp(-i * i / 9.0) * saturate(1 - abs(c.a - m.a) * 10000 / (30 + m.a * 400));
-    sum += c.r * w;
+    float2 q = t + Pixel.xy * Pixel.zw * i;
+    float w = i == 0 ? 0 : exp(-i * i / 10.0) * saturate(1 - abs(Far(Raw(q)) - z) / (8 + z * 0.035));
+    sum += tex2Dlod(Picture, float4(q, 0, 0)) * w;
     all += w;
   }
-  return float4((sum / all).xxx, m.a);
+  return sum / all;
 }
 
 // Edges: along an edge the picture is mixed with the neighbour on the side that differs more (after FXAA by Timothy Lottes)
@@ -148,8 +172,29 @@ float3 SoftSky(float2 t, float3 c) {
 float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
   if (Sky(Raw(t))) c = lerp(c, SoftSky(t, c), saturate(0.85 * More.z));
-  // shade in corners, but not on what shines by itself
-  else c *= lerp(1, tex2D(Corner, t).r, 0.75 * More.w * (1 - 0.7 * smoothstep(0.6, 0.95, max(c.r, max(c.g, c.b)))));
+  else {
+    // shade, but not on what shines by itself
+    float4 corner = tex2D(Corner, t);
+    float bright = max(c.r, max(c.g, c.b)), shade = lerp(1, corner.a, saturate(More.w * (1 - 0.7 * smoothstep(0.6, 0.95, bright))));
+    float d = Raw(t), z = Far(d);
+    float3 p = Place(t, z);
+    // the color of the thing itself is not known. A brightened picture is near enough
+    float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
+    c *= shade;
+    c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
+
+    // torches and fires, for each pixel
+    if (Light.x > 0) {
+      float3 n = Surface(t, Pixel.xy, z, p), sum = 0;
+      for (int i = 0; i < 12; i++) {
+        float3 v = Lamp[i].xyz - p;
+        float l = length(v), near = saturate(1 - l / max(Lamp[i].w, 1));
+        sum += LampColor[i].rgb * near * near * (0.25 + 0.75 * saturate(dot(v, n) / max(l, 1)));
+      }
+      float3 lit = self * sum * Light.x * lerp(1, shade, 0.6);
+      c = 1 - (1 - saturate(c)) * (1 - saturate(lit));
+    }
+  }
   // the air between here and there takes the color of the sun, most of all when looking towards it
   if (SunColor.w > 0) {
     float d = Raw(t);
@@ -162,6 +207,8 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   }
   return float4(c, 1);
 }
+
+float4 PS_Shade(float2 t : TEXCOORD0) : COLOR { return float4(tex2D(Picture, t).aaa * 0.7 + tex2D(Picture, t).rgb, 1); }
 
 // Rays: the bright sky near the sun, with holes where something stands in front of it ...
 float4 PS_RayStart(float2 t : TEXCOORD0) : COLOR {
