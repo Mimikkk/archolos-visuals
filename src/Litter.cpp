@@ -21,7 +21,7 @@ static std::unordered_map<unsigned, Heap> g_heaps;
 static IDirect3DVertexDeclaration9* g_litterLayout = nullptr;
 // leaves that fall. How much forest there is around the camera, 0 to 1
 static IDirect3DVertexBuffer9* g_falling = nullptr;
-static const UINT kFalling = 220;
+static const UINT kFalling = 90;
 static float g_forest = 0;
 static unsigned g_litterWorld = 0;
 static const float kLitterReach = 2300;
@@ -75,15 +75,15 @@ static void Strew(IDirect3DDevice9* device, Heap& heap, int cx, int cz) {
       if (i < firstLeaf) {
         // heaps and empty places: many stones lie together
         if (sinf(at[0] / 170 + 2 * sinf(at[2] / 230)) * sinf(at[2] / 150 + 1.3f) < Any() * 1.4f - 0.9f) continue;
-        const float kind = Any(), size = kind < 0.70f ? 2.0f + 3.2f * Any() : kind < 0.965f ? 5.0f + 6.5f * Any() : 10.0f + 14.0f * Any() * std::min(g.stones + 0.3f, 1.0f);
+        const float kind = Any(), size = kind < 0.70f ? 2.0f + 3.2f * Any() : kind < 0.965f ? 5.0f + 6.5f * Any() : 9.0f + 7.0f * Any() * std::min(g.stones + 0.3f, 1.0f);
         const float flat = 0.50f + 0.35f * Any(), long_ = 0.75f + 0.55f * Any();
         // between the color of the ground and grey
-        const float grey = (g.color[0] * 0.3f + g.color[1] * 0.59f + g.color[2] * 0.11f) * (0.95f + 0.55f * Any()), much = 0.35f + 0.45f * Any();
+        const float grey = (g.color[0] * 0.3f + g.color[1] * 0.59f + g.color[2] * 0.11f) * (0.85f + 0.35f * Any()), much = 0.25f + 0.30f * Any();
         const DWORD tone = Pack(g.color[0] + (grey * 1.03f - g.color[0]) * much, g.color[1] + (grey - g.color[1]) * much, g.color[2] + (grey * 0.96f - g.color[2]) * much, light);
         for (const auto& v : kBall) {
           const float r = size * (0.70f + 0.52f * Any()), x = v[0] * r * long_, y = v[1] * r * flat, z = v[2] * r, rx = x * c - z * k, rz = x * k + z * c, nx = v[0] * c - v[2] * k, nz = v[0] * k + v[2] * c;
           // on a slope it lies as the slope does, and a third of it is in the ground
-          points.push_back({ at[0] + rx + n[0] * y, at[1] + y * n[1] + size * flat * 0.30f - (rx * n[0] + rz * n[2]) / std::max(n[1], 0.5f), at[2] + rz + n[2] * y, Pack(nx * 0.5f + 0.5f, v[1] / flat * 0.35f + 0.5f, nz * 0.5f + 0.5f, 0), Pack(0, 0, 0, own), tone });
+          points.push_back({ at[0] + rx + n[0] * y, at[1] + y * n[1] + size * flat * 0.30f - (rx * n[0] + rz * n[2]) / std::max(n[1], 0.5f), at[2] + rz + n[2] * y, Pack(nx * 0.5f + 0.5f, v[1] / flat * 0.35f + 0.5f, nz * 0.5f + 0.5f, 0.35f + v[1] * 0.65f), Pack(0, 0, 0, own), tone });
         }
         for (BYTE side : kSides) corners.push_back(first + side);
       }
@@ -163,7 +163,8 @@ void Litter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
 
 // the same layout: place = three numbers from 0 to 1
 void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs) {
-  if (g_forest < 0.03f || !g_litterLayout) return;
+  const float much = std::clamp((g_forest - 0.35f) * 2, 0.0f, 1.0f);
+  if (much <= 0 || !g_litterLayout) return;
   if (!g_falling) {
     std::vector<LitterPoint> points;
     g_litterSeed = 77;
@@ -181,7 +182,7 @@ void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs) {
     g_falling->Unlock();
   }
   device->SetVertexShader(vs);
-  const float set[4] = { kLitterReach, g_forest, 0, 0 };
+  const float set[4] = { kLitterReach, much, 0, 0 };
   device->SetVertexShaderConstantF(48, set, 1);
   device->SetStreamSource(0, g_falling, 0, sizeof(LitterPoint));
   device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, kFalling * 2);

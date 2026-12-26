@@ -315,13 +315,14 @@ float3 SharpHistory(float2 t) {
 float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
   float3 now = tex2Dlod(Picture, float4(t, 0, 0)).rgb, m = ToYcc(now), lo = m, hi = m, mean = m, square = m * m;
   // the nearest place around decides where it was: edges of things move with the thing
-  float d = Raw(t), nearest = d;
+  float d = Raw(t), nearest = d, farthest = d;
   float2 from = t;
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) if (x != 0 || y != 0) {
     float2 q = t + float2(x, y) * Pixel.xy;
     float3 c = ToYcc(tex2Dlod(Picture, float4(q, 0, 0)).rgb);
     mean += c; square += c * c;
     float e = Raw(q);
+    farthest = max(farthest, e);
     if (e < nearest) { nearest = e; from = q; }
   }
   float z = Sky(nearest) ? 1e6 : Far(nearest);
@@ -332,13 +333,15 @@ float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
   float3 p = Earlier[0].xyz * w.x + Earlier[1].xyz * w.y + Earlier[2].xyz * w.z;
   // what the pictures before never saw: the mean of its surrounding, or a stripe of noise would run along the edges
   float4 fresh = float4(lerp(now, max(FromYcc(mean / 9), 0), 0.6), keep.a);
+  // leaves and grass sway: what they looked like a moment ago is still right
+  float plants = saturate((Far(farthest) - Far(nearest)) / (Far(nearest) * 0.05 + 12) - 0.3) * (Sky(nearest) ? 0 : 1);
   float2 was = t + OnScreen(p) - (from - Steady.xy);
   [branch] if (p.z < 1 || any(was < 0) || any(was > 1)) return fresh;
   float4 there = tex2Dlod(Soft, float4(was, 0, 0));
   float3 old = ToYcc(SharpHistory(was));
   // only colors that are possible here now: otherwise whoever walks away would leave a shadow behind
   mean /= 9;
-  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * 1.0 + 0.002;
+  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * (1 + 0.5 * plants) + 0.002;
   float3 off = old - mean, part = abs(off) / wide;
   float most = max(part.x, max(part.y, part.z));
   if (most > 1) old = mean + off / most;
@@ -570,7 +573,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // one that has sunk is not drawn
-  o = small <= 0 || p.z < 5 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
   t = float4((kind + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, 1 - k.y * 0.985, k.y, p.z);
   // the tone of the ground, not its darkness: a picture of grass is dark because it shows the shade between the blades
   float3 ground = max(tone.rgb, 0.02);
@@ -595,12 +598,14 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   float away = length(at.xyz - eye);
   w = at.xyz;
   // in the distance they sink into the ground, each at a place of its own
-  w.y -= 14 * saturate((away - GrassSet.x * (0.45 + 0.45 * what.a)) / 350);
+  w.y -= 70 * saturate((away - GrassSet.x * (0.45 + 0.45 * what.a)) / 350);
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
-  o = away > GrassSet.x ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  // (never leave out single corners: the triangle would reach over half of the screen)
+  o = float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
   n = turned.rgb * 2 - 1;
-  t = float4(what.rg * 2 - 1, what.b, away);
+  // for a stone x is the height above the ground
+  t = float4(what.b > 0.5 ? what.r * 2 - 1 : turned.a * 2 - 1, what.g * 2 - 1, what.b, away);
   // the sky lights what looks up, and the ground takes light away below
   c = float4(tone.rgb * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * (0.62 + 0.42 * n.y) * 1.25, what.a);
 }
@@ -618,18 +623,22 @@ void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   float3 x = float3(co * cb, sb, s * cb), y = float3(-s, 0.3 * sb, co);
   float size = 3.4 + 2.2 * own;
   float2 k = what.rg * 2 - 1;
+  float3 middle = FromWorld(w - eye);
   w += (x * k.x * 0.62 + y * k.y) * size;
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
-  bool gone = turned.r > GrassSet.y || p.z < 170 || away > 1150;
+  bool gone = turned.r > GrassSet.y || middle.z < 170 || length(middle) > 1150;
   o = gone ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
   n = normalize(cross(y, x));
   t = float4(k, 1, away);
-  c = float4(tone.rgb * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 1.2, own);
+  c = float4(lerp(dot(tone.rgb, kLight), tone.rgb, 0.65) * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 0.95, own);
 }
 float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3) : COLOR {
   float3 color = c.rgb;
-  float4 g = tex2D(DetailMap, (abs(n.y) > 0.6 ? w.xz : w.xy + w.zz) / 21 + c.a);
+  // from three sides, or it would be drawn out on slopes
+  float3 side = pow(abs(n), 3);
+  side /= side.x + side.y + side.z;
+  float4 g = tex2D(DetailMap, w.xz / 33 + c.a) * side.y + tex2D(DetailMap, w.zy / 33 + c.a) * side.x + tex2D(DetailMap, w.xy / 33 + c.a) * side.z;
   if (t.z > 0.5) {
     // the outline of a leaf with a stalk, and its veins
     float y = t.y * 0.5 + 0.5, wide = sin(saturate(y * 1.12 - 0.12) * 3.1415927) * lerp(0.95, 0.60, y) * (0.88 + 0.12 * sin(y * 40 + c.a * 9));
@@ -637,7 +646,11 @@ float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD
     color *= 1 - 0.35 * saturate(1 - abs(t.x) * 12) - 0.16 * saturate(1 - abs(frac(y * 5 - abs(t.x) * 1.4) - 0.5) * 9);
     color *= 0.75 + 0.5 * g.a;
   }
-  else color *= 0.45 + 1.1 * g.a;
+  else {
+    float3 bent = normalize(n + float3(g.r - 0.5, 0, g.g - 0.5) * 1.1), sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
+    // dark where it goes into the ground
+    color *= (0.40 + 1.2 * g.a) * (1 + (dot(bent, sun) - dot(n, sun)) * 0.8 * saturate(Clouds.w)) * lerp(0.50, 1, saturate(t.x * 0.5 + 0.5));
+  }
   color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
   return float4(color, 1);
 }
@@ -792,6 +805,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float green = saturate((c.g / max(c.r, 0.01) - 0.92) * 6) * saturate((c.g / max(c.b, 0.01) - 1.15) * 3) * (1 - Night()) * clear;
     c.b += 0.16 * c.g * green * (1 - inSun * 0.7);
     c.r *= lerp(1, lerp(0.88, 0.97, inSun), green);
+    c = lerp(c, dot(c, kLight), 0.12 * green);
     // lightning
     c *= 1 + Rain.x * Rain.w * 1.6 * clear;
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
@@ -878,8 +892,9 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     [branch] if (much > 0) {
       float3 way = normalize(ToWorld(Place(t, 1)));
       float rise = smoothstep(0, 0.12, way.y);
-      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise * 0.4;
-      float3 behind = lerp(c, SkyIn(way, normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0))), rise * (1 - Night()));
+      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise * lerp(0.4, 1, Night());
+      float night = Night();
+      float3 open = lerp(SkyIn(way, normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0))), Above.rgb * lerp(1.15, 0.55, sqrt(saturate(way.y))), night), behind = lerp(c, open, rise);
       c = lerp(c, behind * (1 - cloud.a) + cloud.rgb, much);
     }
   }
@@ -1271,7 +1286,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
       float4 g = tex2Dgrad(DetailMap, dq, dx, dy), g2 = tex2Dgrad(DetailMap, dq * 3.7 + 0.37, dx * 3.7, dy * 3.7);
       float close = saturate(1.6 - away / 170) * 0.7;
       float3 turned = side * ((g.r - 0.5) + (g2.r - 0.5) * close) + up_ * ((g.g - 0.5) + (g2.g - 0.5) * close);
-      float3 finer = normalize(bent + turned * 1.1 * near);
+      float3 finer = normalize(bent + turned * 0.65 * near);
       change += ((dot(finer, ReliefSun.xyz) - dot(bent, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(finer, toLamp) - dot(bent, toLamp)) * lamp * 1.1 + (dot(finer, -v) - dot(bent, -v)) * 0.45);
       bent = finer;
       fine = ((g.a - 0.5) * 1.15 + (g2.a - 0.5) * 0.8 * close) * near;

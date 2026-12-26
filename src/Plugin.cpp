@@ -532,6 +532,7 @@ static bool IsPlant(zCVisual* visual) {
   return k.second;
 }
 // what something is made of, by the name of its picture. See Post_Detail
+static const int kBark = 9;
 static int MadeOf(zCMaterial* material) {
   zCTexture* texture = material ? material->texture : nullptr;
   if (!texture) return -1;
@@ -546,7 +547,8 @@ static int MadeOf(zCMaterial* material) {
   auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
   int kind = -1;
   if (has({ "WATER", "LAVA", "GLASS", "SKY", "WINDOW", "ICE" })) kind = -1;
-  else if (has({ "WOOD", "HOLZ", "PLANK", "BRETT", "BARK", "RINDE", "TREE", "BEAM", "BALKEN", "ROOF", "DACH", "DOOR", "CHEST", "BARREL", "FASS", "TABLE", "CRATE", "KISTE", "FENCE", "BOARD" })) kind = 2;
+  else if (has({ "BARK", "RINDE", "STAMM", "LOG", "TRUNK", "BAUM" })) kind = kBark;
+  else if (has({ "WOOD", "HOLZ", "PLANK", "BRETT", "TREE", "BEAM", "BALKEN", "ROOF", "DACH", "DOOR", "CHEST", "BARREL", "FASS", "TABLE", "CRATE", "KISTE", "FENCE", "BOARD" })) kind = 2;
   else if (has({ "STONE", "STEIN", "ROCK", "FELS", "WALL", "BRICK", "MAUER", "CASTLE", "CAVE", "HOEHLE", "MARBLE", "MINE", "RUIN", "TOWER", "PFLASTER", "TEMPLE" })) kind = 0;
   else if (has({ "GROUND", "BODEN", "ERDE", "SOIL", "DIRT", "SAND", "PATH", "WEG", "GRASS", "GRAS", "WIESE", "MUD", "MOSS", "LEAVES", "SNOW", "ACKER", "FIELD", "STRAND", "SWAMP" })) kind = 1;
   else if (has({ "PLASTER", "PUTZ", "CLOTH", "CARPET", "TEPPICH", "STOFF", "CURTAIN", "BED", "LEATHER", "STRAW", "STROH" })) kind = 3;
@@ -560,12 +562,16 @@ void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   const bool relief = g_camera && !g_early && g_set.relief > 0;
+  bool bark = false;
   if (relief) {
     // all polygons of one call have the same picture
     auto& list = *(zCArray<zCPolygon*>*)polygons;
-    Post_Detail(list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1, true);
+    const int kind = list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1;
+    bark = kind == kBark;
+    Post_Detail(kind == kBark ? -1 : kind, true);
   }
-  if (relief) Post_Relief(1.9f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
+  // round logs and bark are drawn with all their folds already
+  if (relief) Post_Relief((bark ? 0.9f : 1.9f) * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
   Hook_Pack(manager, polygons, shader);
   if (relief) Post_Relief(0, 0, 0);
 }
@@ -585,10 +591,12 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     else if (zDYNAMIC_CAST<zCModel>(vob->visual)) depth = 0.35f;
   }
   bool tree = false;
+  float folds = 1;
   if (depth >= 1) {
     auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(vob->visual);
     const int kind = mesh && mesh->numSubMeshes > 0 ? MadeOf(mesh->subMeshList[0].material) : -1;
-    Post_Detail(kind, false);
+    Post_Detail(kind == kBark ? -1 : kind, false);
+    if (kind == kBark) folds = 0.5f;
     const zTBBox3D& b = vob->bbox3D;
     const float high = b.maxs[1] - b.mins[1];
     tree = high > 260 && IsPlant(vob->visual);
@@ -604,7 +612,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     }
   }
   else Post_Detail(depth > 0 ? 3 : -1, false);
-  if (depth > 0) Post_Relief(depth * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
+  if (depth > 0) Post_Relief(depth * folds * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   // people within the reach of the detailed shadows
   const bool person = depth > 0 && depth < 1 && g_personShadows && context.distVobToCam < 2600;
   if (person) Post_Person(true, &g_place);
