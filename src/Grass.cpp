@@ -50,10 +50,10 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
     const float a[3] = { g.p[1][0] - g.p[0][0], g.p[1][1] - g.p[0][1], g.p[1][2] - g.p[0][2] }, b[3] = { g.p[2][0] - g.p[0][0], g.p[2][1] - g.p[0][1], g.p[2][2] - g.p[0][2] };
     const float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
     // one tuft for so many square cm
-    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 560 * g.dense + rest;
+    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 390 * g.dense + rest;
     const int count = (int)wanted;
     rest = wanted - count;
-    for (int i = 0; i < count && corners.size() < 150000; i++) {
+    for (int i = 0; i < count && corners.size() < 200000; i++) {
       float s = Chance(), t = Chance();
       if (s + t > 1) { s = 1 - s; t = 1 - t; }
       const float at[3] = { g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };

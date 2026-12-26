@@ -32,6 +32,10 @@ static bool g_searched = false, g_broken = false, g_is11 = false;
 static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
 // which of the two was written last, and when
 static int g_meterNow = 0;
+// the pictures so far, one after the other
+static IDirect3DTexture9* g_steady[2] = {};
+static int g_steadyNow = 0;
+static bool g_steadyFull = false;
 static ULONGLONG g_meterTime = 0;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
@@ -47,8 +51,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -72,6 +76,27 @@ static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE st
   if (state == D3DRS_AMBIENT && device == g_device && g_set.shader && g_set.lamps > 0) value = GoldenColor(value);
   return Hook_SetState(device, state, value);
 }
+
+// ================================================================ smoothing over time: each picture is moved by a part of a pixel
+typedef HRESULT(WINAPI* SetTransformFn)(IDirect3DDevice9*, D3DTRANSFORMSTATETYPE, const D3DMATRIX*);
+static SetTransformFn Hook_SetTransform = nullptr;
+static bool g_moving = false;
+// in parts of the screen from -1 to 1
+static float g_move[2] = {};
+static D3DMATRIX g_moved{};
+static HRESULT WINAPI SetTransform_h(IDirect3DDevice9* device, D3DTRANSFORMSTATETYPE state, const D3DMATRIX* m) {
+  // only a camera, and not one that has been read back after it was moved
+  if (!g_moving || device != g_device || state != D3DTS_PROJECTION || !m || m->m[2][3] != 1.0f || m->m[3][3] != 0.0f || !memcmp(m, &g_moved, sizeof(g_moved))) return Hook_SetTransform(device, state, m);
+  g_moved = *m;
+  g_moved.m[2][0] += g_move[0];
+  g_moved.m[2][1] += g_move[1];
+  return Hook_SetTransform(device, state, &g_moved);
+}
+static float Halton(int i, int base) { float f = 1, r = 0; for (; i > 0; i /= base) { f /= base; r += f * (i % base); } return r; }
+// the camera of the last picture
+static float g_earlier[3][4] = {};
+static bool g_steadyOn = false;
+static int g_turn = 0;
 
 // ================================================================ relief
 // The heights of a texture are made on the graphics card when it is seen for the first time. The renderer may put another picture into
@@ -178,6 +203,8 @@ static bool ReliefOn() {
   g_device->GetFVF(&fvf);
   // solid, and one of two ways: picture x light, or (light map + light) x picture
   int kind = 0;
+  bool leaf = false;
+  if (!blend && test && g_fastRelief && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ && op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) { kind = 1; leaf = true; }
   if (!blend && !test && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ) {
     if (op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) kind = 1;
     else if (g_fastRelief && op == D3DTOP_ADD && next == D3DTOP_MODULATE && last == D3DTOP_DISABLE && (fvf & D3DFVF_TEXCOUNT_MASK) == D3DFVF_TEX2) kind = 2;
@@ -190,6 +217,14 @@ static bool ReliefOn() {
   bool on = false;
   if (base && base->GetType() == D3DRTYPE_TEXTURE) {
     auto* texture = (IDirect3DTexture9*)base;
+    if (leaf) {
+      Kind(1);
+      g_putCount = 0;
+      g_device->SetPixelShader(g_ps[LEAF]);
+      ReliefFog();
+      base->Release();
+      return true;
+    }
     D3DSURFACE_DESC d{};
     texture->GetLevelDesc(0, &d);
     Heights& h = g_heights[texture];
@@ -297,7 +332,7 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1] }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -351,6 +386,7 @@ static void FindDevice() {
     Hook_BeginScene = hook(f[41], &BeginScene_h);
     Hook_SetDepth = hook(f[39], &SetDepth_h);
     Hook_SetState = hook(f[57], &SetState_h);
+    Hook_SetTransform = hook(f[44], &SetTransform_h);
     Hook_Draw = hook(f[81], &Draw_h);
     Hook_SetLight = hook(f[51], &SetLight_h);
     Hook_SetMaterial = hook(f[49], &SetMaterial_h);
@@ -501,7 +537,9 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   for (auto& t : g_fire) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shadows of fires", hr);
-  for (auto& t : g_meter) if (FAILED(hr = g_device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("meter", hr);
+  for (auto& t : g_steady) if (FAILED(hr = g_device->CreateTexture(d.Width, d.Height, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("smoothing over time", hr);
+  g_steadyFull = false;
+  for (auto& t : g_meter) if (FAILED(hr = g_device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("meter", hr);
     else g_device->ColorFill(Top(t), nullptr, 0);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
@@ -594,6 +632,9 @@ struct Session {
     const float amount[8] = { g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), g_set.sky, g_set.corners };
     g_device->SetPixelShaderConstantF(1, amount, 2);
     g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+    // the golden ratio: the noise of the next picture lies between that of the ones before
+    const float frame[4] = { g_steadyOn ? fmodf(g_turn * 0.618034f, 1.0f) : 0, g_steadyOn ? 1.0f : 0.0f, 0, 0 };
+    g_device->SetPixelShaderConstantF(71, frame, 1);
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
     g_device->SetPixelShaderConstantF(5, &sun.x, 3);
@@ -785,7 +826,18 @@ void Post_Shore(float sea, float lake) {
   g_shore[2] = 1;
 #endif
 }
-void Post_Begin() { if (!g_is11) Profile_Start(g_device); }
+void Post_Begin() {
+  if (g_is11) return;
+  Profile_Start(g_device);
+  g_steadyOn = g_set.steady > 0 && !g_broken && g_device && g_vs && g_depthSurface && Hook_SetTransform && g_size.Width;
+  g_moving = g_steadyOn;
+  if (!g_moving) { g_steadyFull = false; return; }
+  g_turn = (g_turn + 1) % 64;
+  const int turn = g_turn % 8 + 1;
+  g_move[0] = (Halton(turn, 2) - 0.5f) * 2 / g_size.Width;
+  g_move[1] = (Halton(turn, 3) - 0.5f) * 2 / g_size.Height;
+}
+void Post_End() { g_moving = false; }
 
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
 
@@ -843,7 +895,30 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   if (s.deep) g_device->SetTexture(2, g_depth);
   Profile_Mark("late session");
   IDirect3DTexture9* picture = g_copy;
-  if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
+  g_moving = false;
+  if (g_steadyOn && s.deep) {
+    float numbers[4][4];
+    memcpy(numbers[0], g_earlier, 48);
+    // a jump of the camera is a new view
+    float far_ = 0, turned = 0;
+    for (int i = 0; i < 3; i++) { far_ += (place.world[i][3] - g_earlier[i][3]) * (place.world[i][3] - g_earlier[i][3]); turned += place.world[i][2] * g_earlier[i][2]; }
+    const bool go = g_steadyFull && far_ < 400.0f * 400.0f && turned > 0.5f;
+    numbers[3][0] = g_move[0] * 0.5f;
+    numbers[3][1] = -g_move[1] * 0.5f;
+    numbers[3][2] = go ? 0.90f * std::min(g_set.steady, 1.07f) : 0;
+    numbers[3][3] = 0;
+    g_device->SetPixelShaderConstantF(67, numbers[0], 4);
+    g_device->SetTexture(1, g_steady[g_steadyNow]);
+    g_steadyNow ^= 1;
+    PassTo(STEADY, g_copy, g_steady[g_steadyNow]);
+    picture = g_steady[g_steadyNow];
+    g_steadyFull = true;
+    memcpy(g_earlier, place.world, 48);
+  }
+  else {
+    g_steadyFull = false;
+    if (g_set.edges > 0) { PassTo(EDGES, g_copy, g_smooth); picture = g_smooth; }
+  }
   Profile_Mark("edges");
   PassTo(SMALL, picture, g_small[0]);
   for (float step : { 1.0f, 2.0f, 3.0f }) {

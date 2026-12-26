@@ -19,7 +19,7 @@ namespace ENGINE {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
@@ -75,8 +75,10 @@ namespace ENGINE {
   void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]);
   // heights of the sea and of the nearest lake: the land above them is wet
   void Post_Shore(float sea, float lake);
-  // for tests: a picture begins
+  // a picture of the world begins
   void Post_Begin();
+  // the world has been drawn, or not: from here on nothing is moved for the smoothing any more
+  void Post_End();
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
   bool Post_WaterBegin(const View& view);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
