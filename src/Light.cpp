@@ -7,6 +7,7 @@
 #include <Windows.h>
 #include <Union/Hook.h>
 #include <ZenGin/zGothicAPI.h>
+#include "Engine.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -14,7 +15,17 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
+
+// places that the story wants to be dark. Gothic I has none
+bool IsDark(zCSkyControler_Outdoor* sky) {
+#if defined(__G1)
+  (void)sky;
+  return false;
+#else
+  return sky->m_bDarkSky != 0;
+#endif
+}
 
 struct Rgb { float r, g, b; };
 static Rgb Mix(const Rgb& a, const Rgb& b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
@@ -36,11 +47,11 @@ static float Night(const zVEC3& light) {
 static unsigned char Byte(float f) { return (unsigned char)std::clamp(f, 0.0f, 255.0f); }
 
 void __fastcall CalcTable_h(zCSkyControler_Outdoor*, void*, const zVEC3&, const zVEC3&);
-static auto Hook_CalcTable = Union::CreateHook((void*)0x005E93C0, &CalcTable_h, Union::HookType::Hook_Detours);
+static auto Hook_CalcTable = Union::CreateHook((void*)At(0x005BE980, 0x005E93C0), &CalcTable_h, Union::HookType::Hook_Detours);
 void __fastcall CalcTable_h(zCSkyControler_Outdoor* sky, void* edx, const zVEC3& dark, const zVEC3& light) {
   Hook_CalcTable(sky, edx, dark, light);
   // places that the story wants to be dark
-  if (sky->m_bDarkSky) return;
+  if (IsDark(sky)) return;
   const float night = Night(light) * g_set.night;
   if (night <= 0) return;
   const float half = std::min(night, 1.0f), more = std::max(0.0f, night - 1);
@@ -73,11 +84,11 @@ float NightNow() {
 }
 
 void __fastcall Interpolate_h(zCSkyControler_Outdoor*, void*);
-static auto Hook_Interpolate = Union::CreateHook((void*)0x005E8C20, &Interpolate_h, Union::HookType::Hook_Detours);
+static auto Hook_Interpolate = Union::CreateHook((void*)At(0x005BE4F0, 0x005E8C20), &Interpolate_h, Union::HookType::Hook_Detours);
 void __fastcall Interpolate_h(zCSkyControler_Outdoor* sky, void* edx) {
   Hook_Interpolate(sky, edx);
-  g_night = sky->m_bDarkSky ? 0 : Night(sky->masterState.polyColor) * g_set.night;
-  if (sky->m_bDarkSky) return;
+  g_night = IsDark(sky) ? 0 : Night(sky->masterState.polyColor) * g_set.night;
+  if (IsDark(sky)) return;
   const float night = g_night;
   if (night <= 0) return;
   zVEC3& fog = sky->masterState.fogColor;
@@ -116,7 +127,7 @@ static float g_sunLight = 0;
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
   auto* sky = Sky();
-  if (!sky || sky->m_bDarkSky) return s;
+  if (!sky || IsDark(sky)) return s;
   float best = 0;
   g_sunLight = 0;
   // 0 = sun, 1 = moon
@@ -421,7 +432,7 @@ Place PlaceNow(zCCamera& camera) {
   // from four to nine in the morning, most of it at six. The day of the sky begins at noon
   const float hour = fmodf(sky->masterTime * 24 + 12, 24.0f);
   const float morning = hour < 6 ? std::clamp((hour - 4) / 2, 0.0f, 1.0f) : std::clamp((9 - hour) / 3, 0.0f, 1.0f);
-  r.weather[0] = sky->m_bDarkSky ? 0 : g_set.mist * open * std::max(morning, 0.35f * soaked * (1 - rain));
+  r.weather[0] = IsDark(sky) ? 0 : g_set.mist * open * std::max(morning, 0.35f * soaked * (1 - rain));
   if (player) r.weather[3] = player->bbox3D.mins[1];
 
   // somebody talks to the player
@@ -441,7 +452,7 @@ Place PlaceNow(zCCamera& camera) {
   if (soft > 0.01f) r.weather[2] = distance / soft;
   r.sea[0] = g_set.water;
   r.sea[3] = Scene_Sea();
-  r.clouds[0] = Post_HasClouds() && !sky->m_bDarkSky ? std::min(g_set.clouds, 1.0f) : 0;
+  r.clouds[0] = Post_HasClouds() && !IsDark(sky) ? std::min(g_set.clouds, 1.0f) : 0;
   r.clouds[1] = rain;
   // the wind blows harder when it rains
   static double blown = 0;
@@ -470,4 +481,4 @@ Place PlaceNow(zCCamera& camera) {
   return r;
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE

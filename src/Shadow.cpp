@@ -10,7 +10,7 @@
 #include "Scene.h"
 #include "Shadow.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -246,4 +246,4 @@ void Shadow_ClearPeople(IDirect3DDevice9* device) {
   device->SetDepthStencilSurface(nullptr);
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE

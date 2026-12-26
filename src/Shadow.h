@@ -1,8 +1,9 @@
 #pragma once
+#include "Engine.h"
 #include <d3d9.h>
 #include "Visuals.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
   struct ShadowMaps {
     // world -> map: x and y from -1 to 1, z = depth
     float near_[3][4], far_[3][4];

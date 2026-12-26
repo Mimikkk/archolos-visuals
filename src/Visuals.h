@@ -1,4 +1,5 @@
 #pragma once
+#include "Engine.h"
 
 #include <string>
 
@@ -6,7 +7,7 @@
 #undef min
 #undef max
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
   class zCCamera;
 
   // Gothic.ini, section [VISUALS]. 1 = as intended

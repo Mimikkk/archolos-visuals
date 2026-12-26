@@ -1,12 +1,13 @@
 #include <Windows.h>
 #include <ZenGin/zGothicAPI.h>
+#include "Engine.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
 #include "Scene.h"
 #include "Visuals.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 static std::unordered_map<unsigned, std::vector<zCPolygon*>> g_cells;
 static unsigned Key(int x, int z) { return (unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF; }
@@ -249,4 +250,4 @@ void Scene_Mesh(const void* mesh, std::vector<ScenePoint>& out) {
   }
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE

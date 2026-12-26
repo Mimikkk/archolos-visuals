@@ -1,4 +1,4 @@
-// zVisuals - a clearer and nicer picture for The Chronicles of Myrtana: Archolos.
+// zVisuals - a clearer and nicer picture for Gothic, Gothic II and The Chronicles of Myrtana: Archolos.
 //
 //   Light.cpp   nights with moonlight
 //   Post.cpp    a shader over the world, before the interface is drawn
@@ -8,6 +8,7 @@
 #include <Windows.h>
 #include <Union/Hook.h>
 #include <ZenGin/zGothicAPI.h>
+#include "Engine.h"
 #include <algorithm>
 #include <intrin.h>
 #include <cmath>
@@ -19,7 +20,7 @@
 
 #define ZV_VERSION "0.8.3"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 Settings g_set;
 static Settings g_wanted;
@@ -148,8 +149,15 @@ static void FilmCamera(zMAT4& m) {
   const float eye[3] = { stand[0] - s * 330, stand[1] + 95, stand[2] - c * 330 };
   for (int k = 0; k < 3; k++) { m[k][0] = right[k]; m[k][1] = up[k]; m[k][2] = ahead[k]; m[k][3] = eye[k]; }
 }
+static void OpenBag() {
+#if defined(__G1)
+  oCNpc::player->OpenInventory();
+#else
+  oCNpc::player->OpenInventory(0);
+#endif
+}
 void __fastcall Render_h(void*, void*);
-static auto Hook_Render = Union::CreateHook((void*)0x006C86A0, &Render_h, Union::HookType::Hook_Detours);
+static auto Hook_Render = Union::CreateHook((void*)At(0x0063DBE0, 0x006C86A0), &Render_h, Union::HookType::Hook_Detours);
 void __fastcall Render_h(void* self, void* edx) {
   ReadSettings();
   static bool on = g_wanted.on, held = false;
@@ -166,7 +174,7 @@ void __fastcall Render_h(void* self, void* edx) {
     if (hour != TestHour()) ogame->SetTime(ogame->GetWorldTimer()->GetDay(), TestHour(), 30);
     // ZVISUALS_BAG: open the inventory for a second, close it, and again. Its items are drawn in worlds of their own
     static const bool bag = GetEnvironmentVariableA("ZVISUALS_BAG", nullptr, 0) > 0;
-    if (bag && oCNpc::player && frames > 200 && frames % 100 == 20) { oCNpc::player->OpenInventory(0); Log("TEST inventory open"); }
+    if (bag && oCNpc::player && frames > 200 && frames % 100 == 20) { OpenBag(); Log("TEST inventory open"); }
     if (bag && oCNpc::player && frames > 200 && frames % 100 == 80) { oCNpc::player->CloseInventory(); Log("TEST inventory closed"); }
     // look at the sun
     static const bool still = GetEnvironmentVariableA("ZVISUALS_STILL", nullptr, 0) > 0;
@@ -205,7 +213,7 @@ static bool Alive(const zCCamera& camera) { return ogame && (ogame->GetCamera() 
 // The new camera usually gets the memory of the old one, and then nothing happens. For the test the old memory is overwritten instead,
 // as if something else had been faster. zCSession::CamInit makes the new camera
 static void __fastcall CamInit_h(zCSession*, void*);
-using CamInitHook = decltype(Union::CreateHook((void*)0x005DEA80, &CamInit_h, Union::HookType::Hook_Detours));
+using CamInitHook = decltype(Union::CreateHook((void*)At(0x005B7560, 0x005DEA80), &CamInit_h, Union::HookType::Hook_Detours));
 static CamInitHook* g_camInit = nullptr;
 static void __fastcall CamInit_h(zCSession* session, void* edx) {
   zCCamera* const old = session->camera;
@@ -213,7 +221,7 @@ static void __fastcall CamInit_h(zCSession* session, void* edx) {
   (*g_camInit)(session, edx);
   Log("TEST old camera %p, new camera %p", old, session->camera);
   if (!old) return;
-  ((void(__thiscall*)(zCCamera*))0x0054A290)(old);
+  ((void(__thiscall*)(zCCamera*))At(0x005360C0, 0x0054A290))(old);
   memset((void*)old, 0xF1, 0x924);
 }
 // for tests: ZVISUALS_NEST = load slot 18 when the world has been drawn, but not yet the rest of the picture. 1 = without the check for the camera
@@ -225,7 +233,7 @@ static int NestTest() {
   return nest;
 }
 void __fastcall WorldRender_h(void*, void*, zCCamera&);
-static auto Hook_WorldRender = Union::CreateHook((void*)0x00621700, &WorldRender_h, Union::HookType::Hook_Detours);
+static auto Hook_WorldRender = Union::CreateHook((void*)At(0x005F3EC0, 0x00621700), &WorldRender_h, Union::HookType::Hook_Detours);
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   zMAT4 before{};
   zCVob* const eyes = Film() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
@@ -279,7 +287,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   if (NestTest() >= 0 && ours && !loading && g_testFrame % 300 == 250 && gameMan) {
     loading = true;
     Log("TEST load at the end of the world");
-    if (!g_camInit) g_camInit = new CamInitHook(Union::CreateHook((void*)0x005DEA80, &CamInit_h, Union::HookType::Hook_Detours));
+    if (!g_camInit) g_camInit = new CamInitHook(Union::CreateHook((void*)At(0x005B7560, 0x005DEA80), &CamInit_h, Union::HookType::Hook_Detours));
     gameMan->Read_Savegame(18);
     loading = false;
   }
@@ -304,17 +312,24 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
 // zCRnd_D3D::RenderAlphaSortList: water, smoke, glass. It is called seven times in a picture: for the sky, for the world, for
 // rain. The one that counts comes from the sky after the world has been drawn (under a roof
 // 0x005E02D9, outdoors 0x005E0489). At the end of the picture (0x00621847) it is
-// called once more, for worlds without a sky
+// called once more, for worlds without a sky. Gothic I calls it only there
+static bool ByTheWorld(unsigned from) {
+#if defined(__G1)
+  return from == 0x005F3FBA;
+#else
+  return from == 0x005E02D9 || from == 0x005E0489 || from == 0x00621847;
+#endif
+}
 void __fastcall SeeThrough_h(void*, void*);
-static auto Hook_SeeThrough = Union::CreateHook((void*)0x00650A60, &SeeThrough_h, Union::HookType::Hook_Detours);
+static auto Hook_SeeThrough = Union::CreateHook((void*)At(0x00718770, 0x00650A60), &SeeThrough_h, Union::HookType::Hook_Detours);
 
 // Water first and alone, then its shader, then smoke and glass and everything else over it
 static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun& sun, const Place& place) {
   // zCRndAlphaSortObject_WorldPoly: a polygon of the world. It is the second thing after the head of the list entry
   struct WorldPoly { void** table; zCRndAlphaSortObject* next; float distance; zCPolygon* poly; };
-  void** const kWorldPoly = (void**)0x00832BC8;
-  int& waiting = *(int*)0x0099AA70;
-  int& drawn = *(int*)0x0099AA7C;
+  void** const kWorldPoly = (void**)At(0x007D4798, 0x00832BC8);
+  int& waiting = *(int*)At(0x008CE91C, 0x0099AA70);
+  int& drawn = *(int*)At(0x008CE928, 0x0099AA7C);
   auto& bucket = renderer->xd3d_alphaSortBucket;
   // 0 = no water, 1 = a lake, a pond or a river, 2 = the sea. The sea has one height and never the texture of a swamp
   static std::unordered_map<zCTexture*, bool> swamps;
@@ -393,7 +408,7 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
 void __fastcall SeeThrough_h(void* renderer, void* edx) {
   const unsigned from = (unsigned)_ReturnAddress();
   if (g_camera && !Alive(*g_camera) && NestTest() != 1) g_camera = nullptr;
-  if (g_camera && !g_early && (from == 0x005E02D9 || from == 0x005E0489 || from == 0x00621847)) {
+  if (g_camera && !g_early && ByTheWorld(from)) {
     g_early = true;
     const View eye = Eye();
     const Sun sun = SunNow(*g_camera, eye.halfWidth, eye.halfHeight);
@@ -407,7 +422,7 @@ void __fastcall SeeThrough_h(void* renderer, void* edx) {
 
 // zCOutdoorRainFX::RenderParticles
 void __fastcall Rain_h(void*, void*, void*, zCOLOR);
-static auto Hook_Rain = Union::CreateHook((void*)0x005E25D0, &Rain_h, Union::HookType::Hook_Detours);
+static auto Hook_Rain = Union::CreateHook((void*)At(0x005B93F0, 0x005E25D0), &Rain_h, Union::HookType::Hook_Detours);
 void __fastcall Rain_h(void* rain, void* edx, void* context, zCOLOR color) {
   // for tests: a dry night
   static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;
@@ -422,26 +437,30 @@ void __fastcall Rain_h(void* rain, void* edx, void* context, zCOLOR color) {
 // The sky has layers with a texture each: stars, clouds. The shader draws better clouds, so those of the game stay away
 // The stars of the night have clouds painted into them, so they go as well: the shader has stars of its own
 zCSkyControler_Outdoor* Sky();
+bool IsDark(zCSkyControler_Outdoor* sky);
 static bool IsCloud(zCSkyState*) {
   if (!Post_HasClouds()) return false;
   // places that the story wants to be dark keep their sky
   auto* sky = Sky();
-  return sky && !sky->m_bDarkSky;
+  return sky && !IsDark(sky);
 }
 void __fastcall SkyPoly_h(zCSkyLayer*, void*, zCSkyState*);
-static auto Hook_SkyPoly = Union::CreateHook((void*)0x005E4E30, &SkyPoly_h, Union::HookType::Hook_Detours);
+static auto Hook_SkyPoly = Union::CreateHook((void*)At(0x005BEE20, 0x005E4E30), &SkyPoly_h, Union::HookType::Hook_Detours);
 void __fastcall SkyPoly_h(zCSkyLayer* layer, void* edx, zCSkyState* state) {
   if (!IsCloud(state)) Hook_SkyPoly(layer, edx, state);
 }
+// Gothic I has no dome
+#if !defined(__G1)
 void __fastcall SkyDome_h(zCSkyLayer*, void*, zCSkyState*);
 static auto Hook_SkyDome = Union::CreateHook((void*)0x005E5240, &SkyDome_h, Union::HookType::Hook_Detours);
 void __fastcall SkyDome_h(zCSkyLayer* layer, void* edx, zCSkyState* state) {
   if (!IsCloud(state)) Hook_SkyDome(layer, edx, state);
 }
+#endif
 
 // the grey ones that come with rain
 void __fastcall SkyRain_h(zCSkyLayer*, void*, zCOLOR);
-static auto Hook_SkyRain = Union::CreateHook((void*)0x005E5D00, &SkyRain_h, Union::HookType::Hook_Detours);
+static auto Hook_SkyRain = Union::CreateHook((void*)At(0x005BF230, 0x005E5D00), &SkyRain_h, Union::HookType::Hook_Detours);
 void __fastcall SkyRain_h(zCSkyLayer* layer, void* edx, zCOLOR color) {
   if (!IsCloud(nullptr)) Hook_SkyRain(layer, edx, color);
 }
@@ -472,10 +491,10 @@ static bool IsPlant(zCVisual* visual) {
   return k.second;
 }
 int __fastcall VobRender_h(zCVob*, zTRenderContext&);
-static auto Hook_VobRender = Union::CreateHook((void*)0x006015D0, &VobRender_h, Union::HookType::Hook_Detours);
+static auto Hook_VobRender = Union::CreateHook((void*)At(0x005D6090, 0x006015D0), &VobRender_h, Union::HookType::Hook_Detours);
 // zCRenderManager::PackVB: draws the polygons of the world
 void __fastcall Pack_h(void*, void*, void*);
-static auto Hook_Pack = Union::CreateHook((void*)0x005D9700, &Pack_h, Union::HookType::Hook_Detours);
+static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   const bool relief = g_camera && !g_early && g_set.relief > 0;
   if (relief) Post_Relief(2.6f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
@@ -485,7 +504,7 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
 
 // the round spot below people and things: not together with real shadows
 void __fastcall GroundShadow_h(zCVob*, zTRenderContext&);
-static auto Hook_GroundShadow = Union::CreateHook((void*)0x00600CD0, &GroundShadow_h, Union::HookType::Hook_Detours);
+static auto Hook_GroundShadow = Union::CreateHook((void*)At(0x005D5880, 0x00600CD0), &GroundShadow_h, Union::HookType::Hook_Detours);
 void __fastcall GroundShadow_h(zCVob* vob, zTRenderContext& context) {
   if (!(g_camera && g_personShadows && context.distVobToCam < 2600)) Hook_GroundShadow(vob, context);
 }
@@ -507,6 +526,10 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   return result;
 }
 int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
+#if defined(__G1)
+  // the engine of Gothic I cannot bend anything
+  return DrawVob(vob, context);
+#else
   if (g_set.wind <= 0 || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return DrawVob(vob, context);
   const float strength = vob->m_aniModeStrength;
   vob->m_AniMode = zVISUAL_ANIMODE_WIND;
@@ -515,12 +538,13 @@ int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
   vob->m_AniMode = zVISUAL_ANIMODE_NONE;
   vob->m_aniModeStrength = strength;
   return result;
+#endif
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE
 
 BOOL WINAPI DllMain(HMODULE, DWORD reason, LPVOID) {
-  if (reason == DLL_PROCESS_ATTACH && GetGameVersion() != Engine_G2A) return FALSE;
-  if (reason == DLL_PROCESS_ATTACH) Gothic_II_Addon::Post_Start();
+  if (reason == DLL_PROCESS_ATTACH && GetGameVersion() != ENGINE_VERSION) return FALSE;
+  if (reason == DLL_PROCESS_ATTACH) ENGINE::Post_Start();
   return TRUE;
 }

@@ -7,7 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(GENERATE_UNION_API_LIB ON CACHE BOOL "" FORCE)
-set(GOTHIC_API_G2A ON CACHE BOOL "" FORCE)
+# one build for each engine: -DENGINE=G2A (Gothic II Night of the Raven, Archolos) or -DENGINE=G1 (Gothic I)
+set(ENGINE G2A CACHE STRING "G2A or G1")
+set(GOTHIC_API_${ENGINE} ON CACHE BOOL "" FORCE)
 add_subdirectory(deps/union-api)
 add_subdirectory(deps/gothic-api)
 

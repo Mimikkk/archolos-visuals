@@ -1,10 +1,11 @@
 #pragma once
+#include "Engine.h"
 // The world as plain triangles, for things that the renderer of the game cannot do: shadows and grass. Scene.cpp reads the game,
 // Shadow.cpp draws, and neither knows the headers of the other
 
 #include <vector>
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
   // leaf: 1 = the texture has holes
   struct ScenePoint { float x, y, z, u, v, leaf; };
   // a thing that stands in the world: its mesh and where it is (three rows, world = row * (x, y, z, 1))

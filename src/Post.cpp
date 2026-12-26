@@ -23,7 +23,7 @@
 #include "Profile.h"
 #include "Visuals.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -848,4 +848,4 @@ void Post_Save(const char* path) {
   Drop(target);
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE

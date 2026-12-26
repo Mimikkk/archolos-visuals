@@ -10,7 +10,7 @@
 #include "Shadow.h"
 #include "Scene.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 // The name must not be used in another file: the linker keeps only one std::vector for each name, whatever the size
@@ -118,4 +118,4 @@ void Sparks_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE

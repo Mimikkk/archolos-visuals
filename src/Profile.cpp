@@ -6,7 +6,7 @@
 #include "Profile.h"
 #include "Visuals.h"
 
-namespace Gothic_II_Addon {
+namespace ENGINE {
 
 struct Mark { const char* name; IDirect3DQuery9* query; LONGLONG cpu; };
 struct Picture { std::vector<Mark> marks; IDirect3DQuery9* frequency = nullptr; };
@@ -80,4 +80,4 @@ void Profile_Start(IDirect3DDevice9* device) {
   g_order.clear();
 }
 
-} // namespace Gothic_II_Addon
+} // namespace ENGINE
