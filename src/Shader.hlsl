@@ -710,7 +710,7 @@ float Facets(float3 w) {
 // where a crack runs: each has a way of its own, straight pieces that meet in corners
 float Wander(float id, float tall) { return (Creased(float3(tall / 190 + id * 5.3, 7, id * 11.7)) - 0.5) * 100 + (Creased(float3(tall / 67 + id * 3.1, 21, id * 7.9)) - 0.5) * 30; }
 // Upright ribs along one direction. u: the way along the wall, in cm
-Stone Ribs(float u, float3 w, float seed, float2 rough, float soft, uniform bool full) {
+Stone Ribs(float u, float3 w, float seed, float2 rough, float soft, bool full) {
   Stone s;
   // the cracks run down a little crooked, and lean
   float tall = w.y;
@@ -719,29 +719,34 @@ Stone Ribs(float u, float3 w, float seed, float2 rough, float soft, uniform bool
   float k = floor(u / 640), e0 = k * 640 + Wander(k + seed, tall), e1 = (k + 1) * 640 + Wander(k + 1 + seed, tall);
   if (u < e0) { k -= 1; e1 = e0; e0 = k * 640 + Wander(k + seed, tall); }
   else if (u > e1) { k += 1; e0 = e1; e1 = (k + 1) * 640 + Wander(k + 1 + seed, tall); }
-  float q = k + seed * 3.7, c1 = 110 + 110 * Hash1(q), c2 = c1 + 110 + 90 * Hash1(q + 0.37), c3 = c2 + 70 + 70 * Hash1(q + 0.71);
-  float3 cut = k * 640 + float3(c1 + Wander(q + 0.21, tall) * 0.9, c2 + Wander(q + 0.47, tall) * 0.9, c3 + Wander(q + 0.83, tall) * 0.9);
-  cut.x = max(cut.x, e0 + 14); cut.y = max(cut.y, cut.x + 14); cut.z = clamp(cut.z, cut.y + 14, e1 - 14);
-  float2 rib = u < cut.x ? float2(e0, cut.x) : u < cut.y ? float2(cut.x, cut.y) : u < cut.z ? float2(cut.y, cut.z) : float2(cut.z, e1);
-  float which = u < cut.x ? 0 : u < cut.y ? 1 : u < cut.z ? 2 : 3, own = Hash1(q * 7.3 + which * 1.7), f = u;
-  // the numbers of the cracks on both sides
-  float2 id = which < 0.5 ? float2(k + seed, q + 0.21) : which < 1.5 ? float2(q + 0.21, q + 0.47) : which < 2.5 ? float2(q + 0.47, q + 0.83) : float2(q + 0.83, k + 1 + seed);
+  // one to four of them in a group: some are as wide as a house door, and others as four of them
+  float q = k + seed * 3.7;
+  float3 there = float3(step(0.30, Hash1(q + 0.11)), step(0.52, Hash1(q + 0.29)), step(0.38, Hash1(q + 0.53)));
+  float3 cut = k * 640 + float3(110 + 130 * Hash1(q), 280 + 110 * Hash1(q + 0.37), 455 + 90 * Hash1(q + 0.71)) + float3(Wander(q + 0.21, tall), Wander(q + 0.47, tall), Wander(q + 0.83, tall)) * 0.8;
+  float2 rib = float2(e0, e1), id = float2(k + seed, k + 1 + seed);
+  float which = 0, f = u;
+  if (there.x > 0.5) { if (u >= cut.x) { rib.x = cut.x; id.x = q + 0.21; which = 1; } else if (cut.x < rib.y) { rib.y = cut.x; id.y = q + 0.21; } }
+  if (there.y > 0.5) { if (u >= cut.y) { rib.x = cut.y; id.x = q + 0.47; which = 2; } else if (cut.y < rib.y) { rib.y = cut.y; id.y = q + 0.47; } }
+  if (there.z > 0.5) { if (u >= cut.z) { rib.x = cut.z; id.x = q + 0.83; which = 3; } else if (cut.z < rib.y) { rib.y = cut.z; id.y = q + 0.83; } }
+  float own = Hash1(q * 7.3 + which * 1.7);
   // how far a rib stands out changes on its way up: it grows out of the wall and goes back into it
   float2 way = Noises(float2(tall / 330 + own * 17, own * 41 + seed));
-  float out_ = saturate((0.30 + 0.70 * own) * (0.45 + 1.05 * way.x));
+  float out_ = saturate((0.12 + 0.88 * own) * (0.55 + 0.90 * way.x));
   // each rib is broken at its own heights, aslant, so that no line runs through the whole wall
-  float broken = (tall + (f - rib.x) * (Hash1(own * 31) - 0.5) * 1.5) / (210 + 330 * Hash1(own * 13 + 2)) + own * 9, piece = floor(broken), in_ = frac(broken);
+  float broken = (tall + (f - rib.x) * (Hash1(own * 31) - 0.5) * 0.8 + (rough.y - 0.5) * 26) / (210 + 330 * Hash1(own * 13 + 2)) + own * 9, piece = floor(broken), in_ = frac(broken);
   float below = Hash1(piece * 1.7 + own * 23 - 1.7), here = Hash1(piece * 1.7 + own * 23);
   float step_ = smoothstep(0, (4 + soft) / 330, in_);
-  out_ *= lerp(0.42 + 0.72 * below, 0.42 + 0.72 * here, step_);
+  out_ *= lerp(0.30 + 0.92 * below, 0.30 + 0.92 * here, step_);
   // every piece is a flat face, and each of them is turned another way
   float across = (f - rib.x) / max(rib.y - rib.x, 14) - 0.5;
   out_ += (across * (lerp(below, here, step_) - 0.5) * 1.5 + (in_ - 0.5) * step_ * (Hash1(piece * 3.1 + own * 5) - 0.5) * 0.7) * 0.8;
   // the cracks: here a hand wide, there closed, and many of them end somewhere
   float2 g = float2(Noises(float2(tall / 260 + id.x * 9.7, id.x * 3.3)).x, Noises(float2(tall / 260 + id.y * 9.7, id.y * 3.3)).x);
-  float2 wide = 0.5 + 12 * smoothstep(0.52, 0.85, g), deep = smoothstep(0.36, 0.66, g), side_ = float2(f - rib.x, rib.y - f);
+  // one in five is a real gap. The others are only where one rib ends and the next one begins
+  float2 real = step(0.80, float2(Hash1(id.x * 2.3 + 0.7), Hash1(id.y * 2.3 + 0.7)));
+  float2 wide = lerp(1.5, 4 + 12 * g, real), deep = smoothstep(0.42, 0.70, g) * lerp(0.42, 1, real), side_ = float2(f - rib.x, rib.y - f);
   float2 crack = lerp(1, smoothstep(wide * 0.15, wide * 0.55 + 3.5 + soft, side_), deep);
-  float shoulder = saturate(min(side_.x, side_.y) / (15 + soft));
+  float shoulder = saturate(min(side_.x, side_.y) / (5 + soft));
   s.pit = min(crack.x, crack.y);
   float form = out_ * lerp(1, shoulder, 0.28) * s.pit;
   float faces = full ? (Facets(w + own * 40) - 0.5) * 0.85 * saturate(1.7 - soft / 22) : 0;
@@ -752,17 +757,30 @@ Stone Ribs(float u, float3 w, float seed, float2 rough, float soft, uniform bool
 }
 // soft: in cm, how much wider steps are drawn. A coarse mesh would make teeth of sharp ones
 // full: with everything that is small
-Stone Beds(float3 w, float3 n, float soft, uniform bool full) {
+Stone Beds(float3 w, float3 n, float soft, bool full) {
   float2 rough = float2(InSpace(w / 78), InSpace(w.zyx / 93 + 41));
   // two directions for the way along a wall, and in between a mixture of both
   const float2 a1 = float2(0.80, 0.60), a2 = float2(-0.60, 0.80);
   float2 along = float2(-n.z, n.x) / max(length(n.xz), 0.05);
   float first = smoothstep(0.62, 0.79, abs(dot(along, a1)));
-  Stone s = { 0, 0, 0, 0 }, t = { 0, 0, 0, 0 };
-  [branch] if (first > 0) s = Ribs(dot(w.xz, a1), w, 1.0, rough, soft, full);
-  [branch] if (first < 1) t = Ribs(dot(w.xz, a2), w, 5.0, rough, soft, full);
-  s.high = lerp(t.high, s.high, first); s.pit = lerp(t.pit, s.pit, first); s.own = lerp(t.own, s.own, first); s.block = lerp(t.block, s.block, first);
+  Stone s = { 0, 0, 0, 0 };
+  [unroll] for (int i = 0; i < 2; i++) {
+    float part = i < 0.5 ? first : 1 - first;
+    [branch] if (part > 0) {
+      Stone r = Ribs(dot(w.xz, i < 0.5 ? a1 : a2), w, i < 0.5 ? 1.0 : 5.0, rough, soft, full);
+      s.high += r.high * part; s.pit += r.pit * part; s.own += r.own * part; s.block += r.block * part;
+    }
+  }
   return s;
+}
+// For the pixel shader, which asks many times: one of the two directions by chance. The mean of some pictures is the mixture
+// way: x, y: the direction, z: its number
+float3 OneWay(float3 n, float chance) {
+  float2 along = float2(-n.z, n.x) / max(length(n.xz), 0.05);
+  return smoothstep(0.62, 0.79, abs(dot(along, float2(0.80, 0.60)))) > chance ? float3(0.80, 0.60, 1) : float3(-0.60, 0.80, 5);
+}
+Stone Look(float3 w, float3 way, float soft, bool full) {
+  return Ribs(dot(w.xz, way.xy), w, way.z, float2(InSpace(w / 78), InSpace(w.zyx / 93 + 41)), soft, full);
 }
 // The same once more, several times as large: terraces and gullies of a mountain
 static const float kBig = 4.4;
@@ -774,8 +792,9 @@ float4 Closer(float3 p, float cm) {
 // how wide steps are at a distance: the mesh gets coarser, and so does the picture
 float Softness(float away) { return clamp(away * 0.0085, 6.5, 60); }
 // how far the large shape stands out, in cm. Near things go only as far as nobody bumps into
-float FarOut(float away) { return clamp((away - 2600) * 0.012, 0, 330); }
-float NearOut(float away) { return 31 * saturate(1.6 - away / 5000); }
+float FarOut(float away) { return clamp((away - 2200) * 0.014, 0, 360); }
+// (31 cm where somebody could touch it, and up to 95 where nobody can)
+float NearOut(float away) { return lerp(31, 95, saturate((away - 550) / 1300)) * saturate(1.6 - away / 5000); }
 float RockOut(float3 w, float3 n, float away) {
   float steep = smoothstep(0.86, 0.60, n.y), near_ = NearOut(away), far_ = FarOut(away), soft = Softness(away);
   float out_ = 1;
@@ -821,8 +840,7 @@ float FromSky(float y) { return y > 0 ? lerp(0.60, 0.92, y) : lerp(0.60, 0.29, -
 float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD2, float3 n : TEXCOORD3, float4 light : TEXCOORD4, float2 dot_ : VPOS) : COLOR {
   n = normalize(n);
   // solid: where it is now, with everything that has been done to it
-  float3 w = at.xyz, solid = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), wx = ddx(solid), wy = ddy(solid);
-  float2 ux = ddx(uv), uy = ddy(uv);
+  float3 w = at.xyz;
   float away = length(p), pixel = away * RockSet.x, steep = smoothstep(0.86, 0.60, n.y) * RockSet.y * light.a, soft = max(Softness(away) * 0.6, 2 * pixel);
   float nearOut = NearOut(away), farOut = FarOut(away);
   float small = saturate(1.5 - pixel / 5) * steep, big = saturate(1.5 - pixel / 40) * steep;
@@ -833,53 +851,46 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float out_ = dot(sun, n);
   float2 slide = float2(dot(sun, side), dot(sun, up)) / max(out_, 0.15);
 
+  float3 oneWay = OneWay(n, Even(dot_ + 19));
   float2 slope = 0;
   float hollow = 1, shade = 1, own = 0.5, block = 0.5, pit = 1;
-  [branch] if (small > 0.01) {
-    // three looks around the place give the slope, and their mean the height
-    float e = max(3, pixel * 1.6);
-    Stone s = Beds(w + side * e, n, soft, true), s1 = Beds(w + (side * -0.5 + up * 0.866) * e, n, soft, true), s2 = Beds(w - (side * 0.5 + up * 0.866) * e, n, soft, true);
-    slope += float2((2 * s.high - s1.high - s2.high) / 3, (s1.high - s2.high) / 1.732) * 31 / e * small;
-    s.high = (s.high + s1.high + s2.high) / 3;
-    s.pit = min(s.pit, min(s1.pit, s2.pit));
-    // what stands out above takes the sky away
-    float a1 = Beds(w + side * 17, n, soft, false).high, a2 = Beds(w - side * 17, n, soft, false).high, a3 = Beds(w + up * 45, n, soft, false).high;
-    hollow = lerp(1, lerp(0.50, 1, s.pit) * (1 - 0.40 * saturate((a1 - s.high) * 1.8)) * (1 - 0.40 * saturate((a2 - s.high) * 1.8)) * (1 - 0.30 * saturate((a3 - s.high) * 1.5)) * lerp(0.66, 1.26, s.high), small);
-    [branch] if (shines > 0.05 && out_ > -0.05) {
-      float lit = 1;
-      [unroll] for (int i = 1; i <= 2; i++) {
-        float out2 = i * i * 4.5;
-        lit = min(lit, 1 - saturate((Beds(w + (side * slide.x + up * slide.y) * out2, n, soft, false).high - s.high - out2 / 31) * 6));
+  // The small shape near the camera, or the large one far away, and in between one of them by chance. Eight looks: three around the place for
+  // the slope and the height, two beside it and one above for the sky, two on the way to the sun
+  float far__ = saturate(farOut / 60) * big;
+  bool large = far__ > Even(dot_ + 53) || small < 0.01, lit = shines > 0.05 && out_ > -0.05;
+  float formed_ = large ? max(far__, 0.35 * big) : small;
+  [branch] if (formed_ > 0.01) {
+    // side, up, softness, 1 / size
+    float4 how = large ? float4(max(8, pixel * 1.6) / kBig, farOut * 1.5 / kBig, soft / kBig, 1 / kBig) : float4(max(3, pixel * 1.6), nearOut, soft, 1);
+    float3 high = 0;
+    // height, pit, sky, sun
+    float4 sum = float4(0, 1, 1, 1);
+    [unroll] for (int look = 0; look < 8; look++) {
+      float2 at_ = look < 0.5 ? float2(how.x, 0) : look < 1.5 ? float2(-0.5, 0.866) * how.x : look < 2.5 ? float2(-0.5, -0.866) * how.x : look < 3.5 ? float2(18, 0) : look < 4.5 ? float2(-18, 0) : look < 5.5 ? float2(0, 45) : slide * (look < 6.5 ? 5 : 18);
+      [branch] if (look < 5.5 || lit) {
+        Stone s = Look(w * how.w + (large ? 57 : 0) + side * at_.x + up * at_.y, oneWay, how.z, look < 2.5 && !large);
+        if (look < 2.5) {
+          high = look < 0.5 ? float3(s.high, 0, 0) : look < 1.5 ? float3(high.x, s.high, 0) : float3(high.xy, s.high);
+          sum.xy = float2(sum.x + s.high / 3, min(sum.y, s.pit));
+          if (look < 0.5) { own = s.own; block = s.block; }
+        }
+        else if (look < 5.5) sum.z *= 1 - (look < 4.5 ? 0.42 : 0.28) * saturate((s.high - sum.x) * 1.9);
+        else sum.w = min(sum.w, 1 - saturate((s.high - sum.x - (look < 6.5 ? 5 : 18) / (large ? 31.0 : nearOut)) * 6));
       }
-      shade = lerp(1, lit, small);
     }
-    own = lerp(0.5, s.own, small); block = s.block; pit = lerp(1, s.pit, small);
-  }
-  // the large shape: beyond some 26 m it is there, and closer it is only a little darker and brighter
-  [branch] if (big > 0.01 && farOut > 1) {
-    float e = max(8, pixel * 1.6) / kBig, wide = soft / kBig;
-    float3 v = w / kBig + 57;
-    Stone s = Beds(v + side * e, n, wide, false), s1 = Beds(v + (side * -0.5 + up * 0.866) * e, n, wide, false), s2 = Beds(v - (side * 0.5 + up * 0.866) * e, n, wide, false);
-    float2 g = float2((2 * s.high - s1.high - s2.high) / 3, (s1.high - s2.high) / 1.732) / (e * kBig);
-    s.high = (s.high + s1.high + s2.high) / 3;
-    s.pit = min(s.pit, min(s1.pit, s2.pit));
-    float there = saturate(farOut / 60);
-    // far away the shape is drawn a little steeper than it is
-    slope += g * farOut * 1.5 * big;
-    float above = Beds(v + side * 20, n, wide, false).high * 0.5 + Beds(v - side * 20, n, wide, false).high * 0.5;
-    hollow *= lerp(1, lerp(1, lerp(0.45, 1, s.pit), there) * (1 - 0.40 * there * saturate((above - s.high) * 2.0)) * lerp(lerp(0.80, 1.14, s.high), lerp(0.58, 1.30, s.high), there), big);
-    own = lerp(own, s.own, 0.5 * there);
-    [branch] if (shines > 0.05 && out_ > -0.05 && there > 0.05) {
-      float lit = 1;
-      [unroll] for (int i = 1; i <= 2; i++) { float out2 = i * i * 4; lit = min(lit, 1 - saturate((Beds(v + (side * slide.x + up * slide.y) * out2, n, wide, false).high - s.high - out2 / 40) * 6)); }
-      shade = min(shade, lerp(1, lit, big * there));
-    }
+    slope = float2((2 * high.x - high.y - high.z) / 3, (high.y - high.z) / 1.732) / how.x * how.y * formed_;
+    hollow = lerp(1, lerp(large ? 0.78 : 0.62, 1, sum.y) * sum.z * (large ? lerp(0.52, 1.38, sum.x) : lerp(0.58, 1.34, sum.x)), formed_);
+    shade = lerp(1, sum.w, formed_);
+    own = lerp(0.5, own, large ? 0.5 * formed_ : formed_);
+    if (large) block = 0.5; else pit = lerp(1, sum.y, formed_);
   }
   // the shade in corners of the picture comes on top of this
   hollow = max(hollow, 0.46);
   slope *= min(1, 2.4 / max(length(slope), 0.001));
   float3 formed = normalize(n - side * slope.x - up * slope.y);
 
+  float3 solid = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), wx = ddx(solid), wy = ddy(solid);
+  float2 ux = ddx(uv), uy = ddy(uv);
   // The picture gives the color and the grain, and no longer the form: its own light and dark places are taken out. It is laid on from three
   // sides, in two sizes. The noise chooses the side, and the mean of some pictures hides the seam
   float3 share = pow(abs(formed), 5);
@@ -908,14 +919,14 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float3 painted = tex2Dgrad(Picture, uv, ux, uy).rgb, around = tex2Dlod(Picture, float4(uv, 0, 4)).rgb;
   float green = saturate((around.g - max(around.r * 0.97, around.b * 1.15)) * 14);
   // on what looks up it gets the color of the grass around it, and a steep wall is bare
-  float grows = green * smoothstep(0.24, 0.50, formed.y + (InSpace(w / 40 + 3) - 0.5) * 0.35);
+  float grows = green * smoothstep(0.42, 0.60, formed.y + (InSpace(w / 34 + 3) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
   painted = lerp(dot(painted, kLight) * float3(0.66, 1.0, 0.52), painted, 0.18) * 0.90;
   paint = lerp(paint, painted, grows);
   paint = lerp(paint, dot(paint, kLight) * float3(1.12, 1.0, 0.84), (green - grows) * 0.8);
   green = grows;
-  float top = soil * smoothstep(0.30, 0.62, formed.y + (InSpace(w / 55 + 6) - 0.5) * 0.4);
+  float top = soil * smoothstep(0.44, 0.62, formed.y + (InSpace(w / 34 + 6) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
   paint = lerp(paint, dot(paint, kLight) * float3(0.66, 1.02, 0.50), top * 0.88);
-  paint = lerp(paint, lerp(dot(paint, kLight), paint, 0.50), soil * (1 - top) * 0.8);
+  paint = lerp(paint, lerp(dot(paint, kLight), paint, 0.50), soil * (1 - top));
   // the light of the game is yellow enough
   paint *= float3(0.93, 1.0, 1.10);
   // from close by: stone has a grain of its own
@@ -956,7 +967,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float3 c = paint * (light.rgb + 0.035) * max(much, float3(0.36, 0.33, 0.29)) * lift;
   // grass is green, whatever color the light has
   float turf = max(grows, top * 0.9);
-  c = lerp(c, dot(c, kLight) * float3(1.0, 1.06, 0.46), 0.85 * turf);
+  c = lerp(c, dot(c, kLight) * float3(0.94, 0.98, 0.56), 0.72 * turf);
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, 1);
 }
@@ -1057,15 +1068,16 @@ float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float tone = tex2Dlod(Picture, float4(uv * 0.5 + 0.21, 0, max(lod + 1.2, 3))).g / max(mean.g, 0.02);
   float3 w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
   c *= lerp(1, clamp(tone, 0.72, 1.32), 0.55) * lerp(0.86, 1.12, InSpace(w / 170));
-  c *= lerp(1, float3(0.86, 0.94, 0.78), 0.55 * smoothstep(0.55, 0.75, InSpace(float3(w.x, w.y * 0.35, w.z) / 95 + 4)));
+  c *= lerp(1, float3(0.90, 0.95, 0.80), 0.35 * smoothstep(0.55, 0.75, InSpace(float3(w.x, w.y * 0.35, w.z) / 95 + 4)));
   [branch] if (away < 900 && Detail.x > 0) {
     float2 q = uv * 5;
     float4 g = tex2Dgrad(DetailMap, q, ux * 5, uy * 5);
     c *= 1 + (g.a - 0.5) * 0.9 * saturate(1.4 - away / 650) * Detail.x;
   }
-  float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.8)) * hollow;
+  // the upper edge of a stone against its lower one: in the shade this is all the light that shows its shape
+  float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.8)) * hollow * (1 + 0.55 * clamp(bent.y - n.y, -0.8, 0.8));
   float3 much = sky + shines * 1.25 * (saturate(dot(bent, sun)) * shade - saturate(out_) * 0.62) * float3(1.06, 1.0, 0.90);
-  c *= (Golden(light.rgb) + 0.02) * max(much, 0.20) * lerp(1.42, 1.18, saturate(dot(light.rgb, kLight) * 2.2));
+  c *= (Golden(light.rgb) + 0.02) * max(much, 0.20) * lerp(1.90, 1.20, saturate(dot(light.rgb, kLight) * 2.2));
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, 1);
 }
@@ -1622,7 +1634,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
     lod = max(0, log2(max(length(ux), length(uy)) * HeightSize.x));
     steps = clamp(ceil(length(slide) * HeightSize.x / exp2(lod) * 0.8), 3, STEPS);
   }
-  float beamLod = lod + 1.2, plaster = 1;
+  float beamLod = lod + 1.7, plaster = 1;
   if (fast) { [branch] if (beams) { plaster = max(dot(tex2Dlod(Picture, float4(uv, 0, 12)).rgb, kLight), 0.02); steps = STEPS; } }
   float2 q = uv - slide * 0.5, qs = slide / steps, best = q;
   float level = 1, before = 0, open = 1;
@@ -1745,8 +1757,8 @@ float3 Blown(float3 w) {
   float3 way = float3(kWind.x, 0, kWind.y), across = float3(-kWind.y, 0, kWind.x);
   // Branches: what is close together moves together. The rhythm is the same everywhere and only its beginning differs a little from place to
   // place: with a rhythm of its own for each leaf, neighbours would drift apart, and the crown would breathe
-  float part = InSpace(w / 520), other = InSpace(w.zyx / 430 + 19), front = dot(w.xz, kWind) * 0.0021;
-  float slow = sin(t * 1.35 - front + part * 5.5) * 0.75 + sin(t * 2.17 - front * 1.6 + part * 7) * 0.25, quick = sin(t * 2.73 - front * 1.3 + other * 6.5);
+  float part = InSpace(w / 950), other = InSpace(w.zyx / 800 + 19), front = dot(w.xz, kWind) * 0.0021;
+  float slow = sin(t * 1.35 - front + part * 3.2) * 0.75 + sin(t * 2.17 - front * 1.6 + part * 4) * 0.25, quick = sin(t * 2.73 - front * 1.3 + other * 3.6);
   // leaves tremble
   float3 leaf = float3(sin(t * 9.1 + dot(w, float3(0.021, 0.017, 0.019))), 0.4 * sin(t * 10.7 + dot(w, float3(0.015, 0.024, 0.020))), sin(t * 9.9 + dot(w, float3(0.018, 0.020, 0.016))));
   float3 move = 0;
@@ -1761,7 +1773,7 @@ float3 Blown(float3 w) {
       move += way * lean * bend * bend * 1.6;
     }
     move += (way * (0.55 + slow) * 9 + across * quick * 3.5 + float3(0, slow * 2.2, 0)) * g * out_ * more * PlantHow.y;
-    move += leaf * 1.3 * (0.3 + 0.7 * g) * saturate(out_ * 2) * PlantHow.y;
+    move += leaf * 0.9 * (0.3 + 0.7 * g) * saturate(out_ * 2) * PlantHow.y;
   }
   else {
     // bushes, ferns, reeds: the higher, the more. They stand on the ground
@@ -1806,7 +1818,7 @@ void VS_Plant(float4 at : POSITION, float3 turned : NORMAL, float2 u : TEXCOORD0
     // a leaf lets light through: its back is not black
     sum += b.rgb * fade * lerp(max(d, 0), 0.38 + 0.42 * max(d, 0) + 0.16 * abs(d), PlantHow.w);
   }
-  light = float4(max(saturate(sum), GrassLight[1].rgb * 0.36), PlantDark.w);
+  light = float4(max(saturate(sum), GrassLight[1].rgb * (PlantHow.z > 0.5 ? 0.38 : 0.62)), PlantDark.w);
   uv = u;
 }
 // leaves of the world itself: their light is in the corners
@@ -2027,7 +2039,7 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   sum *= 9.5 * Inside.y * (1 - 0.95 * day) * (1 + 0.5 * Clouds.y);
   // close to a fire it must not become a wall of light, and a faint yellow would look olive
   float all_ = dot(sum, kLight);
-  sum *= lerp(1, float3(1.12, 0.84, 0.80), saturate((sum.r - sum.b * 2) / max(sum.r, 0.0001))) / (1 + 3.5 * all_);
+  sum *= lerp(1, float3(0.88, 0.80, 0.70), saturate((sum.r - sum.b * 2) / max(sum.r, 0.0001))) / (1 + 5.0 * all_);
   return float4(sum + beams, saturate(heat));
 }
 

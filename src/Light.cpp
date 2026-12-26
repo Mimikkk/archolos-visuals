@@ -342,11 +342,25 @@ Lamps LampsNow(zCCamera& camera) {
     list.push_back({ 0, at, range, { 400 * flicker, 215 * flicker, 85 * flicker }, at, false, at, range, 0 });
   }
 
-  // Some lights of the game change between red and white all the time. Where a flame burns, it is the flame that shines
-  for (Near& n : list) if (n.size > 0 && n.off < 1e5f) {
+  // Lights of torches change their color all the time, and flames have no particles for moments, or when nobody looks at them. What a lamp is
+  // must not change with that: where a flame has been seen, there is one for as long as the light is on
+  struct Hearth { zVEC3 source; float size; ULONGLONG seen; };
+  static std::unordered_map<unsigned long long, Hearth> hearths;
+  const ULONGLONG moment = GetTickCount64();
+  if (hearths.size() > 600) hearths.clear();
+  for (Near& n : list) {
+    unsigned long long key = 0;
+    for (int j = 0; j < 3; j++) key = key << 21 | ((unsigned long long)(long long)floorf(n.at[j] / 50 + 0.5f) & 0x1FFFFF);
+    const auto known_ = hearths.find(key);
+    if (n.size > 0) hearths[key] = { n.source, n.size, moment };
+    else if (known_ != hearths.end() && moment - known_->second.seen < 120000) { n.source = known_->second.source; n.size = known_->second.size; }
+    const bool warm = n.color.r > n.color.b * 1.55f && n.color.r > n.color.g;
+    // no glitter of magic around a torch
+    if (warm && n.size < 0) n.size = 0;
+    if (n.size <= 0 && !warm) continue;
     const float l = std::max(n.color.r * 0.30f + n.color.g * 0.59f + n.color.b * 0.11f, 60.0f);
-    n.color = { l * 1.62f, l * 0.84f, l * 0.30f };
-    n.flame = true;
+    n.color = { l * 1.48f, l * 0.93f, l * 0.40f };
+    if (n.size > 0) n.flame = true;
   }
   for (Near& n : list) {
     const zVEC3 p = n.at;

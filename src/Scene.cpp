@@ -463,10 +463,13 @@ void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vec
   for (const auto& p : from.polygons) if (p.fall && p.mine) {
     float high = -1e9f, low = 1e9f;
     // the last number is the place across the water, for streaks that run straight down
-    const float h = std::max(sqrtf(p.n[0] * p.n[0] + p.n[2] * p.n[2]), 0.01f);
     const Vec m = At(from.points[p.first]);
+    // one direction for the whole of it, in steps, so that all its pieces agree
+    float wx = 0, wz = 0;
+    for (const auto& q : from.polygons) if (q.fall) { const Vec v = At(from.points[q.first]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 1500.0f * 1500.0f) { const float s = q.n[0] * p.n[0] + q.n[2] * p.n[2] < 0 ? -1.0f : 1.0f; wx += q.n[0] * s; wz += q.n[2] * s; } }
+    const float angle = floorf(atan2f(wz, wx) / 0.3926991f + 0.5f) * 0.3926991f, ax = cosf(angle), az = sinf(angle);
     for (const auto& q : from.polygons) if (q.fall) for (int i = 0; i < q.count; i++) { const Vec v = At(from.points[q.first + i]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 900.0f * 900.0f) { high = std::max(high, v.y); low = std::min(low, v.y); } }
-    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low, (v.x * p.n[2] - v.z * p.n[0]) / h }) falls.push_back(c); }
+    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low, v.x * az - v.z * ax }) falls.push_back(c); }
   }
   // what must stay free
   for (const auto& p : from.polygons) {
