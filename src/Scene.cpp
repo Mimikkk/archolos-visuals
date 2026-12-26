@@ -171,7 +171,7 @@ static Strewn Lies(zCMaterial* m) {
   auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
   Strewn s;
   // houses, roofs and crowns look up as well
-  if (!has({ "ROOF", "DACH", "TREE", "BRANCH", "CITY", "MONASTERY", "TILE", "WOOD_", "HOLZ", "DIELEN", "FLOOR", "CUPBOARD", "BARK", "STAIRS", "INSIDE", "HARBOUR", "TEMPLE", "MAYA", "LEATHER", "FLUNDERWATER" })) {
+  if (!has({ "ROOF", "DACH", "TREE", "BRANCH", "CITY", "MONASTERY", "TILE", "WOOD_", "HOLZ", "DIELEN", "FLOOR", "CUPBOARD", "BARK", "STAIRS", "INSIDE", "HARBOUR", "TEMPLE", "MAYA", "LEATHER", "FLUNDERWATER", "STONEPATH", "SEWERS", "PFLASTER", "COBBLE" })) {
     if (has({ "KIES", "STREAM_GROUND" })) s.stones = 1;
     else if (has({ "PATH", "WEG", "DIRT", "PAIGRASS", "PATGRAS" })) s.stones = 0.55f;
     else if (has({ "GRASSSTONES", "VOLCANO", "ACKER" })) s.stones = 0.40f;
@@ -182,6 +182,8 @@ static Strewn Lies(zCMaterial* m) {
     else if (has({ "GRASS", "GRAS", "WIESE" })) s.stones = 0.05f;
     if (has({ "TRANS_ACKER", "WALDBODEN_TRANS", "KIES_WALD" })) { s.leaves = 0.5f; s.stones = std::max(s.stones, 0.3f); }
   }
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
+  if (test && s.stones > 0) Log("TEST stones %.2f on %s", s.stones, text);
   return known[texture] = s;
 }
 void Scene_Litter(int x, int z, std::vector<LitterGround>& out) {

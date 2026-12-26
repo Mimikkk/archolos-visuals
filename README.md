@@ -77,8 +77,8 @@ The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Sh
 MSAA can be off, x2, x4 or x8. With x4 and more the test PC did not always reach 60 pictures per second.
 
 Tested on one PC only (RTX 3060 Laptop, 1920 x 1080, GLegacyAltRenderer with DXVK 1.10.3, MSAA x2). In Archolos, without a limit for the
-frame rate, the effects took 1.4 to 3.5 ms of each picture in three places. The middle of a city has not been measured, and neither have
-Gothic I and II. In the first seconds after a load the maps for shadows and relief are made, and pictures can take longer.
+frame rate, the effects took 0.9 to 4.0 ms of each picture in three places (a bridge, a forest, the harbour). Gothic I and II have not been
+measured. In the first seconds after a load the maps for shadows and relief are made, and pictures can take longer.
 
 Most of the work was done with Archolos. In Gothic I and II it was tested with loads, saves, changes of the world and pictures of a few places,
 but nobody has played through them with it. GD3D11 was only tested with Archolos.
