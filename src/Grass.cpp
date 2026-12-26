@@ -16,14 +16,15 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 // The root. pack: corner + 4 x kind of the tuft, a number that is different for each tuft, direction, how far it stands from its card's middle.
 // tone: color of the ground, alpha: how much light there is
 struct GrassCorner { float x, y, z; DWORD pack, tone; };
-struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT tufts = 0; bool ready = false; };
+// the tufts that can be seen from the greatest distance come first. far_: how many of them are seen from more than 27 m
+struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT tufts = 0, far_ = 0; bool ready = false; };
 // corners of two cards that cross, for so many tufts at once
 static const UINT kTogether = 8000;
 static IDirect3DIndexBuffer9* g_corners = nullptr;
 static std::unordered_map<unsigned, Field> g_fields;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static unsigned g_world = 0;
-static const float kReach = 3000;
+static const float kReach = 5600;
 static IDirect3DTexture9* g_picture = nullptr;
 
 void Grass_Drop() {
@@ -56,7 +57,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
     const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 390 * g.dense + rest;
     const int count = (int)wanted;
     rest = wanted - count;
-    for (int i = 0; i < count && corners.size() < 200000; i++) {
+    for (int i = 0; i < count && corners.size() < 480000; i++) {
       float s = Chance(), t = Chance();
       if (s + t > 1) { s = 1 - s; t = 1 - t; }
       const float at[3] = { g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };
@@ -80,6 +81,13 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
     }
   }
   field.tufts = (UINT)corners.size() / 8;
+  struct Tuft { GrassCorner c[8]; };
+  auto* tuft = (Tuft*)corners.data();
+  auto own = [](const Tuft& t) { return fmodf((t.c[0].pack >> 8 & 255) / 255.0f * 13.7f, 1.0f); };
+  auto* middle = std::partition(tuft, tuft + field.tufts, [&](const Tuft& t) { return own(t) > 0.52f; });
+  field.far_ = (UINT)(middle - tuft);
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_NAMES", nullptr, 0) > 0;
+  if (test) Log("TEST grass in %d %d: %u triangles, %u things, %u tufts", cx, cz, (unsigned)ground.size(), (unsigned)things.size(), field.tufts);
   if (!field.tufts) return;
   const UINT bytes = (UINT)(corners.size() * sizeof(GrassCorner));
   void* to = nullptr;
@@ -98,10 +106,11 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
   // away with what is far behind
   for (auto it = g_fields.begin(); it != g_fields.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > 2) { Drop(it->second.buffer); it = g_fields.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > 3) { Drop(it->second.buffer); it = g_fields.erase(it); } else ++it;
   }
   bool any = false, made = false;
-  for (int x = cx - 1; x <= cx + 1; x++) for (int z = cz - 1; z <= cz + 1; z++) {
+  for (int ring = 0; ring <= 2; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
+    if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
     Field& f = g_fields[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     // one new field in each picture
     if (!f.ready && !made) { Plant(device, f, x, z); made = f.tufts > 0; }
@@ -146,8 +155,16 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   for (auto& f : g_fields) {
     if (!f.second.buffer) continue;
     device->SetStreamSource(0, f.second.buffer, 0, sizeof(GrassCorner));
-    for (UINT from = 0; from < f.second.tufts; from += kTogether) {
-      const UINT count = std::min(kTogether, f.second.tufts - from);
+    // how far the square is away
+    const float low[2] = { ((int)(f.first >> 16) - 32768) * kCell, ((int)(f.first & 0xFFFF) - 32768) * kCell };
+    const float dx = std::max({ low[0] - at[0], at[0] - low[0] - kCell, 0.0f }), dz = std::max({ low[1] - at[2], at[2] - low[1] - kCell, 0.0f });
+    const float away = sqrtf(dx * dx + dz * dz);
+    if (away > kReach) continue;
+    // behind the camera
+    if (away > 100 && [&] { for (int k = 0; k < 4; k++) if ((low[0] + (k & 1) * kCell - at[0]) * place.world[0][2] + (low[1] + (k >> 1) * kCell - at[2]) * place.world[2][2] > -1500 * fabsf(place.world[1][2]) - 100) return false; return true; }()) continue;
+    const UINT all = away > kReach * 0.48f ? f.second.far_ : f.second.tufts;
+    for (UINT from = 0; from < all; from += kTogether) {
+      const UINT count = std::min(kTogether, all - from);
       device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, from * 8, 0, count * 8, 0, count * 4);
     }
   }

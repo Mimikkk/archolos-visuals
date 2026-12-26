@@ -438,6 +438,7 @@ Place PlaceNow(zCCamera& camera) {
   r.above[0] = fog.r / 255.0f;
   r.above[1] = fog.g / 255.0f;
   r.above[2] = fog.b / 255.0f;
+  if (Post_HasClouds()) PaleFog(r.above);
 
   // In a world with a sky the range of the weather counts. What the renderer says may be the fog of a house that has just been drawn
   if (sky->resultFogFar > sky->resultFogNear + 100) { r.sea[1] = sky->resultFogNear; r.sea[2] = sky->resultFogFar; }

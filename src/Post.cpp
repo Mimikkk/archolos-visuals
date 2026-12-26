@@ -48,11 +48,11 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -70,10 +70,21 @@ static DWORD GoldenColor(DWORD c);
 // Rain leaves no trace in the depth map. Otherwise the shaders take each drop for a thing that hides the light behind it
 static bool g_rainNow = false;
 static DWORD g_rainWrite = 0;
+// The air of the game is as blue as paint. By day it gets the color of real haze, in the evening and at night it stays
+void PaleFog(float c[3]) {
+  const float l = c[0] * 0.30f + c[1] * 0.59f + c[2] * 0.11f, blue = std::clamp((c[2] - c[0]) / std::max(c[2], 0.02f) * 1.6f, 0.0f, 1.0f), much = 0.62f * blue * std::clamp((l - 0.12f) / 0.15f, 0.0f, 1.0f);
+  const float haze[3] = { l * 1.00f, l * 1.08f, l * 1.24f };
+  for (int i = 0; i < 3; i++) c[i] = std::min(c[i] + (haze[i] - c[i]) * much, 1.0f);
+}
 static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE state, DWORD value) {
   if (g_rainNow && device == g_device && state == D3DRS_ZWRITEENABLE) { g_rainWrite = value; value = FALSE; }
   if (g_leaveDepth && state == D3DRS_ZWRITEENABLE) { g_wantedWrite = value; value = TRUE; }
   if (state == D3DRS_AMBIENT && device == g_device && g_set.shader && g_set.lamps > 0) value = GoldenColor(value);
+  if (state == D3DRS_FOGCOLOR && device == g_device && g_set.shader && !g_is11) {
+    float c[3] = { (value >> 16 & 255) / 255.0f, (value >> 8 & 255) / 255.0f, (value & 255) / 255.0f };
+    PaleFog(c);
+    value = (value & 0xFF000000) | (DWORD)(c[0] * 255 + 0.5f) << 16 | (DWORD)(c[1] * 255 + 0.5f) << 8 | (DWORD)(c[2] * 255 + 0.5f);
+  }
   return Hook_SetState(device, state, value);
 }
 
@@ -128,7 +139,21 @@ static float g_crown[8] = {};
 static float g_reliefRows[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
 
+// which texture of Direct3D belongs to which one of the game
+static std::unordered_map<const void*, IDirect3DTexture9*> g_pictures;
+static const void* g_pictureNow = nullptr;
+void Post_Picture(const void* picture) { g_pictureNow = picture; }
+IDirect3DTexture9* Post_TextureOf(const void* picture) {
+  const auto it = g_pictures.find(picture);
+  if (it == g_pictures.end()) return nullptr;
+  // the heights keep a reference on it. Without them it may be gone
+  const auto h = g_heights.find(it->second);
+  if (h == g_heights.end() || !h->second.source) { g_pictures.erase(it); return nullptr; }
+  h->second.seen = g_picture;
+  return it->second;
+}
 static void DropHeights() {
+  g_pictures.clear();
   for (auto& h : g_heights) { Drop(h.second.texture); Drop(h.second.source); }
   g_heights.clear();
   for (auto*& t : g_wanted) Drop(t);
@@ -263,6 +288,7 @@ static bool ReliefOn() {
     texture->GetLevelDesc(0, &d);
     Heights& h = g_heights[texture];
     if (!h.source) { texture->AddRef(); h.source = texture; }
+    if (g_pictureNow) g_pictures[g_pictureNow] = texture;
     if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
       if (!h.useless && g_wanted.size() < 64) {
         bool waits = false;
@@ -384,6 +410,7 @@ static void DropTextures() {
   Shadow_Drop();
   Grass_Drop();
   Litter_Drop();
+  Rock_Drop();
   Sparks_Drop();
   g_sunMap = g_sunMapFar = nullptr;
   Profile_Drop();
@@ -478,6 +505,7 @@ struct Code { std::vector<BYTE> bytes; HRESULT hr = E_FAIL; std::string errors; 
 static const int kAll = SHADERS + 1 + MORE_VS;
 static Code g_code[kAll];
 static HANDLE g_compiler = nullptr;
+static std::string g_vertexSource;
 static std::string g_source;
 static pD3DCompile g_compile = nullptr;
 static volatile LONG g_nextCode = -1;
@@ -524,7 +552,8 @@ static DWORD WINAPI CompileSome(void*) {
   for (LONG i; (i = InterlockedIncrement(&g_nextCode)) < kAll;) {
     Code& c = g_code[i];
     ID3DBlob* blob = nullptr, * errors = nullptr;
-    c.hr = g_compile(g_source.data(), g_source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    const std::string& source = i < SHADERS ? g_source : g_vertexSource;
+    c.hr = g_compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
     if (SUCCEEDED(c.hr) && blob) c.bytes.assign((BYTE*)blob->GetBufferPointer(), (BYTE*)blob->GetBufferPointer() + blob->GetBufferSize());
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
     Drop(blob);
@@ -535,6 +564,8 @@ static DWORD WINAPI CompileSome(void*) {
 static DWORD WINAPI CompileAll(void*) {
   const ULONGLONG start = GetTickCount64();
   g_source = ShaderSource();
+  // the first four textures of a vertex shader have other numbers
+  g_vertexSource = "#define VERTEX\n" + g_source;
   const unsigned long long key = Fingerprint();
   if (ReadCache(key)) { Log("shaders: from the file, %u ms", (unsigned)(GetTickCount64() - start)); return 0; }
   HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
@@ -787,14 +818,16 @@ static void BindNoise() {
 }
 // Before everything else: for the light of the shaders it is a part of the world
 static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
-  if ((g_set.grass <= 0 && g_set.litter <= 0) || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
+  if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0) || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
   Drop(depth);
   IDirect3DStateBlock9* before = nullptr;
   const bool grass = ours && g_set.grass > 0 && Grass_Near(g_device, place), litter = ours && g_set.litter > 0 && Litter_Near(g_device, place);
-  if ((!grass && !litter) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  // the noise is made by the first picture
+  const bool rock = ours && g_fastRelief && g_noise && g_set.rocks > 0 && Rock_Near(g_device, place);
+  if ((!grass && !litter && !rock) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, D3DCMP_LESSEQUAL }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
     { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
@@ -803,8 +836,13 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(5, &sun.x, 3);
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   SetFrame();
+  if (g_detail[0]) { g_device->SetTexture(5, g_detail[0]); for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP); for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR); }
+  if (rock) {
+    D3DVIEWPORT9 view{};
+    g_device->GetViewport(&view);
+    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
+  }
   if (litter) {
-    if (g_detail[0]) { g_device->SetTexture(5, g_detail[0]); for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP); for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR); }
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);
     Litter_Fall(g_device, g_moreVs[VS_FALLING]);
   }

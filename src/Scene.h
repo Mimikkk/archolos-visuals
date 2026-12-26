@@ -29,6 +29,10 @@ namespace ENGINE {
   // ground where stones and leaves lie. stones: 1 = gravel, leaves: 1 = the floor of a forest
   struct LitterGround { float p[3][3]; float stones, leaves, light[3], color[3]; };
   void Scene_Litter(int x, int z, std::vector<LitterGround>& out);
+  // Rock, one triangle. turned: direction, the same for all triangles that meet in a point. rim, edge: 0 = more rock, 1 = something else, 2 = the ground
+  struct RockPoint { float at[3], u, v, turned[3], light; int rim; };
+  struct RockTriangle { RockPoint p[3]; int edge[3]; const void* picture; };
+  void Scene_Rock(int x, int z, std::vector<RockTriangle>& out);
   // who treads on it: the nearest people and animals, place and radius. Returns how many
   // speed: 0 = stands, 1 = runs
   int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);

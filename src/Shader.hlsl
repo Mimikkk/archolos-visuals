@@ -87,7 +87,7 @@ float3 Haze(float3 way) {
   float3 sun = ToWorld(SunWay.xyz);
   float to = dot(way.xz, sun.xz) / max(length(way.xz) * length(sun.xz), 0.001) * 0.5 + 0.5;
   to *= to;
-  float3 day = lerp(Above.rgb, l * float3(0.95, 1.0, 1.08), 0.35 + 0.40 * Clouds.y);
+  float3 day = lerp(Above.rgb, l * float3(0.95, 1.0, 1.08), 0.40 * Clouds.y);
   day = lerp(day * 0.92, day + SunColor.rgb * l * 0.15 * saturate(Clouds.w) * (1 - Clouds.y), to);
   float3 evening = lerp(l * float3(0.86, 0.80, 1.06), l * float3(1.72, 1.00, 0.62), to);
   return lerp(lerp(day, evening, dusk * (1 - 0.6 * Clouds.y)), Above.rgb, Night());
@@ -405,7 +405,11 @@ float3 SoftSky(float2 t, float3 c) {
 
 // Clouds: a ray through a layer of air. The noise says where it is thick, and a second look towards the sun how much light gets there
 // The same kind of noise, made once and read from then on. r: noise, g: noise 17 cells further, for the layer above
+#ifdef VERTEX
+sampler NoiseMap : register(s0);
+#else
 sampler NoiseMap : register(s9);
+#endif
 float4 PS_NoiseMap(float2 t : TEXCOORD0) : COLOR {
   float2 cell = floor(t * 256);
   return float4(Hash(cell), Hash(fmod(cell + 17, 256)), 0, 1);
@@ -489,9 +493,11 @@ float4 CloudIn(float3 way, float turn) {
 // how much of a place is only fog, and shows what is behind it: the sky with its clouds. Otherwise trees and rocks in the distance would be
 // cut out of the clouds
 float FogOver(float z) { return smoothstep(0.88, 1.0, saturate((z - Sea.y) / max(Sea.z - Sea.y, 1))); }
+// The fog of the game hides everything in the end, and mountains become plates of one color. A little of them is always left
+float FogKept(float z, float from, float to) { return saturate((z - from) / max(to - from, 1)) * lerp(0.84, 1, smoothstep(1.0, 1.9, z / max(to, 1))); }
 float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
   float d = Raw(t);
-  [branch] if (!Sky(d) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2)) && FogOver(Far(d) * length(Place(t, 1))) <= 0) return 0;
+  [branch] if (!Sky(d) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2))) return 0;
   return CloudIn(normalize(ToWorld(Place(t, 1))), Even(t / Pixel.xy));
 }
 
@@ -547,7 +553,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float3 k = float3(corner < 1.5 ? -1 : 1, corner > 0.5 && corner < 2.5 ? 1 : 0, pack.g);
   float chance = frac(k.z * 13.7);
   // the farther, the fewer: each tuft has its own distance where it sinks into the ground
-  float away = length(root.xyz - eye), small = saturate((1 - away / (GrassSet.x * (0.40 + 0.60 * chance))) * 4);
+  float away = length(root.xyz - eye), small = saturate((1 - away / (GrassSet.x * (chance > 0.52 ? 0.48 + 1.08 * (chance - 0.52) : 0.22 + 0.5 * chance))) * 4);
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
@@ -656,6 +662,198 @@ float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD
   }
   color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
   return float4(color, 1);
+}
+
+// ================================================================ rock, see Rock.cpp
+// Cliffs are drawn once more with a real shape. What they look like is not in any picture: beds of different thickness, hard and soft, two
+// sets of joints that break them into blocks, and chips. Vertex and pixel shader ask the same function, so light and shape belong together
+// x: size of a pixel at a distance of 1, y: strength, z: where it ends, w: 1 = grey for tests
+float4 RockSet : register(c75);
+float Hash1(float x) { return frac(sin(x * 12.9898 + 0.7) * 43758.5453); }
+// high: 0 to 1, pit: 0 in cracks and below edges, own: a number for each bed, block: for each block
+struct Stone { float high, pit, own, block; };
+float Hardness(float k, float which) {
+  float own = Hash1(k * 7.3 + which * 1.7);
+  return which > 3.5 ? 0.62 + 0.38 * own : own > 0.45 ? 0.45 + 0.55 * own : 0.08 + 0.42 * own;
+}
+// noise in space: the same on all sides of a rock, and never drawn out
+float InSpace(float3 w) { return Noise3(w.xz, w.y); }
+// broken faces: flat pieces that meet in edges, and no soft hills
+float Facets(float3 w) { return max(abs(InSpace(w) - 0.5), abs(InSpace(w.zyx * 1.07 + 31) - 0.5)) * 1.15; }
+// soft: in cm, how much wider steps are drawn. A coarse mesh would make teeth of sharp ones
+// full: with everything that is small
+Stone Beds(float3 w, float3 n, uniform float soft, uniform bool full) {
+  Stone s;
+  float2 far_ = Noises(w.xz / 1150 + 3.7), near_ = Noises(w.xz / 310 + 9.1);
+  // rough: the same place gives the same number, on all sides of a rock
+  float2 rough = float2(InSpace(w / 78), InSpace(w.zyx / 93 + 41)), chip = InSpace(w.yzx / 29 + 7);
+  // layers lie a little inclined, and are not flat. Their edges are broken
+  float b = dot(w, float3(0.13, 0.985, 0.075)) + (far_.x - 0.5) * 150 + (near_.x - 0.5) * 50 + (rough.x - 0.5) * 34 + (chip.x - 0.5) * 11;
+  // groups: thin beds, then a massive one
+  float k = floor(b / 330), f = b - k * 330;
+  float c1 = 14 + 30 * Hash1(k), c2 = c1 + 16 + 34 * Hash1(k + 0.37), c3 = c2 + 22 + 44 * Hash1(k + 0.71), c4 = c3 + 14 + 26 * Hash1(k + 0.13);
+  float2 bed = f < c1 ? float2(0, c1) : f < c2 ? float2(c1, c2) : f < c3 ? float2(c2, c3) : f < c4 ? float2(c3, c4) : float2(c4, 330);
+  float which = f < c1 ? 0 : f < c2 ? 1 : f < c3 ? 2 : f < c4 ? 3 : 4, own = Hash1(k * 7.3 + which * 1.7);
+  float hard = lerp(Hardness(which < 0.5 ? k - 1 : k, which < 0.5 ? 4 : which - 1), Hardness(k, which), smoothstep(0, 4.5 + soft, f - bed.x));
+  // no bed is as hard everywhere: it thins out, and in some places two of them are one
+  float2 along = Noises(w.xz / 240 + own * 31);
+  hard = saturate(hard * (0.30 + 1.30 * along.x));
+  // the gap between two beds: deep here, closed there
+  float gap = smoothstep(0.42, 0.74, along.y);
+  float edge = lerp(1, smoothstep(0, 13 + soft, bed.y - f) * smoothstep(0, 4.5 + soft, f - bed.x), gap);
+  // Joints: nearly upright, in two directions. Most of them end after one bed, and many are not there at all
+  const float2 a1 = float2(0.80, 0.60), a2 = float2(-0.60, 0.80);
+  float wide = which > 3.5 ? 330 : 130 + 210 * own, wander = (rough.y - 0.5) * 46 + (chip.y - 0.5) * 13 + (near_.y - 0.5) * 130;
+  float j1 = (dot(w.xz, a1) + wander + w.y * 0.31) / wide + own * 7.7, j2 = (dot(w.xz, a2) - wander * 0.8 - w.y * 0.22) / (wide * 1.27) + own * 5.1;
+  // a joint that runs along the wall is not seen as a line
+  float2 seen = float2(smoothstep(0.90, 0.62, abs(dot(n.xz, a1))), smoothstep(0.90, 0.62, abs(dot(n.xz, a2))));
+  float2 at = frac(float2(j1, j2)), way = min(at, 1 - at) * float2(wide, wide * 1.27), id = floor(float2(j1, j2) + 0.5);
+  float2 there = seen * float2(step(0.52, Hash1(id.x * 2.7 + own * 13)), step(0.58, Hash1(id.y * 3.3 + own * 19)));
+  float open = 1.5 + 7 * Hash1(id.x + id.y * 3 + own * 9);
+  float2 joint = lerp(1, smoothstep(open * 0.4, open + 8 + soft, way), there);
+  float block = lerp(0.5, Hash1(floor(j1) * 3.1 + own * 17), seen.x) * 0.5 + lerp(0.5, Hash1(floor(j2) * 5.7 + own * 23), seen.y) * 0.5;
+  // blocks lean a little
+  float lean = dot((at - 0.5) * seen, float2(Hash1(floor(j1) * 1.3 + own) - 0.5, Hash1(floor(j2) * 2.3 + own) - 0.5)) * 0.42;
+  // a few large cracks go through everything, and what is beside them stands back
+  float j3 = (dot(w.xz, float2(0.95, -0.31)) + wander * 1.6 + w.y * 0.38) / 760, at3 = frac(j3);
+  float crack = lerp(1, smoothstep(2, 17 + soft, min(at3, 1 - at3) * 760), smoothstep(0.92, 0.70, abs(dot(n.xz, float2(0.95, -0.31)))) * step(0.35, Hash1(floor(j3 + 0.5) * 1.9)));
+  s.pit = min(min(edge, joint.x * joint.y), crack);
+  float form = (hard * (0.55 + 0.80 * block) + lean) * s.pit;
+  float broken = Facets(w / 118 + own * 5) * 0.66 + (full ? Facets(w.yxz / 43 + 3) * 0.34 : 0.07);
+  s.high = saturate(form * 0.72 + broken * (0.35 + 0.65 * s.pit) + (chip.x - 0.5) * 0.10 - 0.03);
+  s.own = own;
+  s.block = block;
+  return s;
+}
+// The same once more, several times as large: terraces and gullies of a mountain
+static const float kBig = 4.4;
+// how far rock stands out, in cm: near things as far as nobody bumps into, and mountains more
+float RockOut(float3 w, float3 n, float away) {
+  float steep = smoothstep(0.86, 0.60, n.y);
+  float near_ = saturate(1.6 - away / 5000), far_ = clamp((away - 2600) * 0.012, 0, 330);
+  float out_ = 1;
+  if (near_ > 0) out_ += Beds(w, n, 7, true).high * 31 * near_;
+  if (far_ > 0) out_ += Beds(w / kBig + 57, n, 7, true).high * far_;
+  return out_ * steep * RockSet.y;
+}
+
+// Each corner of the pattern lies somewhere in a triangle of the world
+void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, float4 n1 : COLOR0, float3 p2 : TEXCOORD2, float2 u2 : TEXCOORD3, float4 n2 : COLOR1, float3 p3 : TEXCOORD4, float2 u3 : TEXCOORD5, float4 n3 : COLOR2, float4 rim : COLOR3,
+  out float4 o : POSITION, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3, out float4 light : TEXCOORD4) {
+  float3 a = float3(1 - k.x - k.y, k.x, k.y);
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  w = p1 * a.x + p2 * a.y + p3 * a.z;
+  uv = u1 * a.x + u2 * a.y + u3 * a.z;
+  float4 all = n1 * a.x + n2 * a.y + n3 * a.z;
+  n = normalize(all.xyz * 2 - 1);
+  // 1 at a border with something else: there it goes back to the old surface. 0.5: the ground, it goes down into it
+  float3 edges = step(0.75, rim.xyz), foot = step(abs(rim.xyz - 0.5), 0.25);
+  float back = 1 - smoothstep(0.84, 1.0, dot(edges, a)), down = pow(saturate(dot(foot, a)), 5);
+  float away = length(w - eye), out_ = RockOut(w, n, away) * back;
+  float3 to = w + n * out_ - float3(0, 26 * down * step(1, out_), 0);
+  p = FromWorld(to - eye);
+  float A = View.y / (View.y - View.x);
+  // a hair closer than the old surface
+  o = float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A - p.z * 0.00004, p.z);
+  light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, all.a), back);
+}
+// the light of the sky: much from above, some from the side, little from below
+float FromSky(float y) { return y > 0 ? lerp(0.60, 0.92, y) : lerp(0.60, 0.29, -y); }
+float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3, float4 light : TEXCOORD4) : COLOR {
+  n = normalize(n);
+  float2 ux = ddx(uv), uy = ddy(uv);
+  float3 wx = ddx(w), wy = ddy(w);
+  float away = length(p), pixel = away * RockSet.x, steep = smoothstep(0.86, 0.60, n.y) * RockSet.y * light.a;
+  float small = saturate(1.5 - pixel / 5) * steep, big = lerp(0.30, 1, saturate(away / 5000)) * saturate(1.5 - pixel / 40) * steep;
+  float3 side = normalize(cross(float3(0, 1, 0.001), n)), up = cross(n, side);
+  float3 sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
+  float shines = saturate(Clouds.w) * (1 - 0.8 * Clouds.y);
+  // the sun along the wall, for a way of one cm out of it
+  float out_ = dot(sun, n);
+  float2 slide = float2(dot(sun, side), dot(sun, up)) / max(out_, 0.15);
+
+  float2 slope = 0;
+  float hollow = 1, shade = 1, own = 0.5, block = 0.5, pit = 1;
+  [branch] if (small > 0.01) {
+    float e = max(1.5, pixel * 1.2);
+    Stone s = Beds(w, n, 0, true);
+    slope += float2(Beds(w + side * e, n, 0, true).high - s.high, Beds(w + up * e, n, 0, true).high - s.high) * 31 / e * small;
+    // what stands out above takes the sky away
+    float above = Beds(w + up * 8, n, 0, false).high, higher = Beds(w + up * 24, n, 0, false).high;
+    hollow = lerp(1, lerp(0.48, 1, s.pit) * (1 - 0.50 * saturate((above - s.high) * 2.2)) * (1 - 0.35 * saturate((higher - s.high) * 1.4)) * lerp(0.78, 1.06, s.high), small);
+    [branch] if (shines > 0.05 && out_ > -0.05) {
+      float lit = 1;
+      [unroll] for (int i = 1; i <= 4; i++) {
+        float out2 = i * i * 1.7;
+        lit = min(lit, 1 - saturate((Beds(w + (side * slide.x + up * slide.y) * out2, n, 0, false).high - s.high - out2 / 31) * 7));
+      }
+      shade = lerp(1, lit, small);
+    }
+    own = lerp(0.5, s.own, small); block = s.block; pit = lerp(1, s.pit, small);
+  }
+  [branch] if (big > 0.01) {
+    float e = max(5, pixel * 1.2) / kBig;
+    float3 v = w / kBig + 57;
+    Stone s = Beds(v, n, 0, true);
+    float2 g = float2(Beds(v + side * e, n, 0, true).high - s.high, Beds(v + up * e, n, 0, true).high - s.high) * 31 / e;
+    slope += g * big;
+    float above = Beds(v + up * 9, n, 0, false).high;
+    hollow *= lerp(1, lerp(0.42, 1, s.pit) * (1 - 0.45 * saturate((above - s.high) * 2.0)) * lerp(0.72, 1.10, s.high), big);
+    own = lerp(own, s.own, 0.5);
+    [branch] if (shines > 0.05 && out_ > -0.05) {
+      float lit = 1;
+      [unroll] for (int i = 1; i <= 2; i++) { float out2 = i * i * 4; lit = min(lit, 1 - saturate((Beds(v + (side * slide.x + up * slide.y) * out2, n, 0, false).high - s.high - out2 / 31) * 6)); }
+      shade = min(shade, lerp(1, lit, big));
+    }
+  }
+  slope *= min(1, 2.4 / max(length(slope), 0.001));
+
+  // The picture gives the color and the grain, and no longer the form: its own light and dark places are taken out, and it comes in two sizes,
+  // so that nobody sees it twice
+  float3 mean = tex2Dlod(Picture, float4(uv, 0, 12)).rgb;
+  float2 turned = float2(uv.x * 0.83 - uv.y * 0.55, uv.x * 0.55 + uv.y * 0.83) * 0.43;
+  float2 tx = float2(ux.x * 0.83 - ux.y * 0.55, ux.x * 0.55 + ux.y * 0.83) * 0.43, ty = float2(uy.x * 0.83 - uy.y * 0.55, uy.x * 0.55 + uy.y * 0.83) * 0.43;
+  float3 c1 = tex2Dgrad(Picture, uv, ux, uy).rgb, soft1 = tex2Dlod(Picture, float4(uv, 0, 4.5)).rgb;
+  float3 c2 = tex2Dgrad(Picture, turned, tx, ty).rgb, soft2 = tex2Dlod(Picture, float4(turned, 0, 4.5)).rgb;
+  float which = smoothstep(0.38, 0.62, Noises(float2(w.x + w.z * 0.7, w.y - w.z * 0.4) / 290).x);
+  float3 grain = lerp((c1 + 0.05) / (soft1 + 0.05), (c2 + 0.05) / (soft2 + 0.05), which);
+  float3 paint = lerp(mean, lerp(soft1, soft2, which), 0.30) * pow(max(grain, 0.05), lerp(0.30, 0.72, saturate(max(length(ux), length(uy)) * 512 * 1.2)));
+  // grass that is painted on the rock stays what it is
+  float green = saturate((soft1.g - max(soft1.r * 0.97, soft1.b * 1.15)) * 14);
+  slope *= 1 - 0.7 * green;
+  // from close by: stone has a grain of its own
+  float close = saturate(1.4 - away / 750);
+  [branch] if (close > 0) {
+    float3 a = abs(n);
+    float2 q = (a.y > max(a.x, a.z) ? w.xz : a.x > a.z ? w.zy : w.xy) / 64;
+    float2 qx = (a.y > max(a.x, a.z) ? wx.xz : a.x > a.z ? wx.zy : wx.xy) / 64, qy = (a.y > max(a.x, a.z) ? wy.xz : a.x > a.z ? wy.zy : wy.xy) / 64;
+    float4 g = tex2Dgrad(DetailMap, q, qx, qy), g2 = tex2Dgrad(DetailMap, q * 3.7 + 0.37, qx * 3.7, qy * 3.7);
+    slope += ((g.rg - 0.5) * 0.55 + (g2.rg - 0.5) * 0.45 * saturate(1.5 - away / 250)) * close;
+    paint *= 1 + ((g.a - 0.5) * 0.75 + (g2.a - 0.5) * 0.5 * saturate(1.5 - away / 250)) * close;
+  }
+  float3 bent = normalize(n - side * slope.x - up * slope.y);
+
+  // beds have their own tones, water has run down, lichen and moss
+  float bare = steep * (1 - green);
+  float3 tone = lerp(float3(1.06, 1.0, 0.90), float3(0.98, 1.0, 1.01), frac(own * 5.3)) * lerp(0.86, 1.13, own) * lerp(0.92, 1.08, block);
+  paint *= lerp(1, tone, bare);
+  // (not from the direction of the wall: far from the middle of the world its smallest change would move everything)
+  float along = w.x + w.z * 0.71, upward = w.y * 1.1 + w.z * 0.31 - w.x * 0.27;
+  float streak = smoothstep(0.60, 0.86, Noises(float2(along / 38, w.y / 520 + 3)).x) * smoothstep(0.2, 0.6, Noises(float2(along / 210, w.y / 300)).x);
+  paint *= 1 - 0.38 * streak * bare;
+  float grey = dot(paint, kLight), spots = Noises(float2(along, upward) / 17 + 2).x * 0.6 + Noises(float2(along, upward) / 55).x * 0.4;
+  paint = lerp(paint, max(grey, 0.16) * float3(1.34, 1.32, 1.14), 0.34 * smoothstep(0.62, 0.74, spots) * saturate(bent.y * 2 + 0.3) * bare);
+  float moss = smoothstep(0.35, 0.75, bent.y) * smoothstep(0.40, 0.62, Noises(float2(along, upward) / 90 + 8).x + 0.15 * (1 - pit)) * bare;
+  paint = lerp(paint, float3(0.25, 0.255, 0.075) * lerp(0.7, 1.4, grain.g * 0.6), 0.75 * moss);
+  if (RockSet.w > 0) paint = 0.35;
+
+  // The world was lit for a flat wall. How much more or less this place gets than the wall
+  float sky = FromSky(bent.y) / FromSky(clamp(n.y, -0.3, 0.3)) * hollow;
+  float flat_ = saturate(out_), here = saturate(dot(bent, sun)) * shade;
+  float3 much = sky * lerp(float3(1.03, 1.0, 0.90), float3(0.97, 1.0, 1.06), bent.y * 0.5 + 0.5) + shines * 1.05 * (here - flat_ * 0.62) * float3(1.05, 1.0, 0.92);
+  float3 c = paint * (light.rgb + 0.035) * max(much, 0.16) * 1.32;
+  c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
+  return float4(c, 1);
 }
 
 // Where things touch the ground a shadow map is too coarse. A short look over the picture towards the sun finds what stands there
@@ -889,19 +1087,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float3 way = normalize(ToWorld(Place(t, 1))), haze = Haze(way);
     if (sky) c = lerp(haze, c, smoothstep(0.0, 0.12, way.y));
     // the game has put its own color there, as strong as the fog is
-    else c = max(c + (haze - Above.rgb) * saturate((Far(d0) * length(Place(t, 1)) - Sea.y) / max(Sea.z - Sea.y, 1)), 0);
-  }
-  // what the fog of the game hides completely is as good as sky: it gets the same sky and the same clouds
-  [branch] if (!sky && Clouds.x > 0) {
-    float much = FogOver(Far(d0) * length(Place(t, 1)));
-    [branch] if (much > 0) {
-      float3 way = normalize(ToWorld(Place(t, 1)));
-      float rise = smoothstep(0, 0.12, way.y);
-      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise * lerp(0.4, 1, Night());
-      float night = Night();
-      float3 open = lerp(SkyIn(way, normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0))), Above.rgb * lerp(1.15, 0.55, sqrt(saturate(way.y))), night), behind = lerp(c, open, rise);
-      c = lerp(c, behind * (1 - cloud.a) + cloud.rgb, much);
-    }
+    else c = max(c + (haze - Above.rgb) * FogKept(Far(d0) * length(Place(t, 1)), Sea.y, Sea.z), 0);
   }
   // mist lies low, thicker with distance, and moves slowly
   [branch] if (Weather.x > 0) {
@@ -1314,7 +1500,7 @@ float4 FogColor : register(c60);
 float4 FogRange : register(c61);
 float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 round_ : TEXCOORD2) : COLOR {
   float4 c = ReliefColor(light, uv, p, round_, true);
-  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return c;
 }
 
@@ -1326,8 +1512,8 @@ float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float leaf = saturate((c.g - max(c.b, c.r * 0.80)) * 9), to = saturate(dot(v, ReliefSun.xyz));
   base *= 1 + leaf * ReliefSun.w * (0.12 + 1.25 * to * to * to) * float3(1.05, 1.12, 0.82);
   base = saturate(base);
-  float fogged = FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x));
-  // FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  float fogged = FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y);
+  // FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   // A crown is a ball of leaves and no wallpaper: dark inside and below, bright where the sun gets to it. And no tree has the color of the next
   [branch] if (Crown.w > 0) {
     float3 o = p - Crown.xyz;
@@ -1347,7 +1533,7 @@ sampler LightMap : register(s2);
 float4 PS_ReliefLit(float4 light : COLOR0, float2 lit : TEXCOORD0, float2 uv : TEXCOORD1, float3 p : TEXCOORD2) : COLOR {
   float4 all = float4(saturate(tex2D(LightMap, lit).rgb + light.rgb), 1);
   float4 c = ReliefColor(all, uv, p, 0, true);
-  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  c.rgb = lerp(saturate(c.rgb), FogColor.rgb, FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
   return float4(c.rgb, 1);
 }
 

@@ -2,6 +2,7 @@
 #include <ZenGin/zGothicAPI.h>
 #include "Engine.h"
 #include <algorithm>
+#include <string>
 #include <cmath>
 #include <unordered_map>
 #include "Scene.h"
@@ -65,6 +66,14 @@ unsigned Scene_World() {
     if (p->polyNumVert < 3 || !p->vertex || p->flags.portalPoly || p->flags.ghostOccluder || !CastsShadow(p->material)) continue;
     const zVEC3& at = p->vertex[0]->position;
     g_cells[Key((int)floorf(at[0] / kCell), (int)floorf(at[2] / kCell))].push_back(p);
+  }
+  if (GetEnvironmentVariableA("ZVISUALS_NAMES", nullptr, 0) > 0) {
+    struct Sum { double area = 0, big = 0; int count = 0, lit = 0; };
+    std::unordered_map<std::string, Sum> names;
+    for (zCPolygon* p : all) if (p->material && p->material->texture && p->polyNumVert > 2 && fabsf(p->polyPlane.normal[1]) < 0.72f) { const zSTRING name = p->material->texture->GetObjectName(); Sum& s = names[name.ToChar()]; const double a = p->GetArea() / 10000; s.area += a; s.big = std::max(s.big, a); s.count++; s.lit += p->lightmap != nullptr; }
+    std::vector<std::pair<std::string, Sum>> list(names.begin(), names.end());
+    std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.second.area > b.second.area; });
+    for (size_t i = 0; i < list.size() && i < 170; i++) Log("TEST steep %8.0f m2 %6d polygons, mean %.1f, biggest %.0f, light maps %d  %s", list[i].second.area, list[i].second.count, list[i].second.area / list[i].second.count, list[i].second.big, list[i].second.lit, list[i].first.c_str());
   }
   Log("world: %u polygons in %u cells, sea at %.1f (%.0f m2), %u ms", (unsigned)all.size(), (unsigned)g_cells.size(), g_sea, most, (unsigned)(GetTickCount64() - start));
   return number;
@@ -138,12 +147,19 @@ static Growth Dense(zCMaterial* m) {
     // Gothic I calls its paths over grass like that: ..ODPA for the path itself
     if (strstr(text, "ODPA")) dense = 0;
   }
+  static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
+  if (test) Log("TEST grass %.2f on %s", dense, text ? text : "?");
   return known[texture] = { dense, forest };
 }
 void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
   out.clear();
   const auto cell = g_cells.find(Key(x, z));
   if (cell == g_cells.end()) return;
+  if (GetEnvironmentVariableA("ZVISUALS_NAMES", nullptr, 0) > 0) {
+    std::unordered_map<std::string, std::pair<float, float>> names;
+    for (zCPolygon* p : cell->second) if (fabsf(p->polyPlane.normal[1]) > 0.6f && p->material->texture) { const zSTRING name = p->material->texture->GetObjectName(); auto& s = names[std::string(name.ToChar()) + (p->flags.sectorPoly ? " sector" : "") + (p->polyPlane.normal[1] < 0 ? " down" : "") + (Dense(p->material).dense > 0 ? " GROWS" : "")]; s.first += p->GetArea() / 10000; s.second = p->vertex[0]->position[1] - g_sea; }
+    for (auto& n : names) if (n.second.first > 20) Log("TEST ground %d %d: %.0f m2, %.0f above the sea, %s", x, z, n.second.first, n.second.second, n.first.c_str());
+  }
   for (zCPolygon* p : cell->second) {
     const Growth grows = fabsf(p->polyPlane.normal[1]) > 0.72f && !p->flags.sectorPoly ? Dense(p->material) : Growth{};
     if (grows.dense <= 0) continue;
@@ -202,6 +218,100 @@ void Scene_Litter(int x, int z, std::vector<LitterGround>& out) {
       for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; high = std::max(high, g.p[n][1]); if (p->feature && p->feature[k]) g.light[n] = p->feature[k]->lightStat.r / 255.0f; n++; }
       // the bottom of the sea
       if (high > Scene_Sea() - 150) out.push_back(g);
+    }
+  }
+}
+
+// what is rock, by the name of its picture
+static bool IsRock(zCMaterial* m) {
+  static std::unordered_map<zCTexture*, bool> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  zCTexture* texture = m ? m->texture : nullptr;
+  if (!texture || texture->hasAlpha) return false;
+  const auto it = known.find(texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = texture->GetObjectName();
+  const char* text = name.ToChar();
+  auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
+  const bool rock = has({ "NATURE_STEIN", "SURFACE_MOUNTAIN", "SEQ_MOUNTAIN", "NATURESTONE", "NATURE_STONE", "FOREST_STONE", "FOREST_ROCK", "SURFACE_ROCK", "DARKWOOD_STEIN", "FELS", "CAVEWALL", "NATURE_WALL", "FOREST_STEIN", "KM_VOLCANO_0", "DRAGON_VOLCANO", "KM_SURFACE_TRANS" })
+    && !has({ "GROUND", "PATH", "TILE", "BRICK" });
+  return known[texture] = rock;
+}
+struct RockVertex { float n[3] = {}; };
+struct RockEdge { int rock = 0, other = 0, ground = 0; };
+static std::unordered_map<unsigned long long, RockVertex> g_rockVertices;
+static std::unordered_map<unsigned long long, RockEdge> g_rockEdges;
+// a point is known by its place, to the mm
+static unsigned long long Spot(const zVEC3& v) {
+  unsigned long long h = 14695981039346656037ull;
+  for (int i = 0; i < 3; i++) h = (h ^ (unsigned long long)(long long)floorf(v[i] * 10 + 0.5f)) * 1099511628211ull;
+  return h ^ h >> 29;
+}
+static unsigned long long Between(unsigned long long a, unsigned long long b) { return a < b ? a * 31 + b : b * 31 + a; }
+static bool ShapedRock(zCPolygon* p) { return IsRock(p->material) && !p->lightmap && p->feature; }
+static void PrepareRock() {
+  static unsigned world = 0;
+  if (world == Scene_World()) return;
+  world = Scene_World();
+  g_rockVertices.clear();
+  g_rockEdges.clear();
+  const ULONGLONG start = GetTickCount64();
+  unsigned count = 0;
+  for (auto& cell : g_cells) for (zCPolygon* p : cell.second) if (ShapedRock(p)) {
+    count++;
+    const float area = p->GetArea();
+    for (int i = 0; i < p->polyNumVert; i++) {
+      const unsigned long long a = Spot(p->vertex[i]->position), b = Spot(p->vertex[(i + 1) % p->polyNumVert]->position);
+      RockVertex& v = g_rockVertices[a];
+      for (int c = 0; c < 3; c++) v.n[c] += p->polyPlane.normal[c] * area;
+      g_rockEdges[Between(a, b)].rock++;
+    }
+  }
+  for (auto& cell : g_cells) for (zCPolygon* p : cell.second) if (!ShapedRock(p) && !HasHoles(p->material)) for (int i = 0; i < p->polyNumVert; i++) {
+    const auto e = g_rockEdges.find(Between(Spot(p->vertex[i]->position), Spot(p->vertex[(i + 1) % p->polyNumVert]->position)));
+    if (e == g_rockEdges.end()) continue;
+    e->second.other++;
+    if (fabsf(p->polyPlane.normal[1]) > 0.5f) e->second.ground++;
+  }
+  Log("rock: %u polygons, %u points, %u ms", count, (unsigned)g_rockVertices.size(), (unsigned)(GetTickCount64() - start));
+}
+void Scene_Rock(int x, int z, std::vector<RockTriangle>& out) {
+  out.clear();
+  const auto cell = g_cells.find(Key(x, z));
+  if (cell == g_cells.end()) return;
+  PrepareRock();
+  static std::vector<RockPoint> points;
+  static std::vector<int> edges;
+  for (zCPolygon* p : cell->second) {
+    if (!ShapedRock(p)) continue;
+    const int count = p->polyNumVert;
+    points.assign(count, {});
+    edges.assign(count, 0);
+    float middle = 0;
+    for (int i = 0; i < count; i++) middle += p->vertex[i]->position[1] / count;
+    for (int i = 0; i < count; i++) {
+      const zVEC3& at = p->vertex[i]->position, & next = p->vertex[(i + 1) % count]->position;
+      const RockEdge& e = g_rockEdges[Between(Spot(at), Spot(next))];
+      // the foot of a wall: there is ground, and the wall goes up from it
+      edges[i] = e.ground && (at[1] + next[1]) / 2 < middle - 10 ? 2 : e.rock > 1 ? 0 : 1;
+    }
+    for (int i = 0; i < count; i++) {
+      RockPoint& r = points[i];
+      const zVEC3& at = p->vertex[i]->position;
+      const RockVertex& v = g_rockVertices[Spot(at)];
+      const float l = sqrtf(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
+      for (int c = 0; c < 3; c++) { r.at[c] = at[c]; r.turned[c] = l > 1 ? v.n[c] / l : p->polyPlane.normal[c]; }
+      r.u = p->feature[i]->texu; r.v = p->feature[i]->texv; r.light = p->feature[i]->lightStat.r / 255.0f;
+      const int a = edges[i], b = edges[(i + count - 1) % count];
+      r.rim = a == 1 || b == 1 ? 1 : a == 2 || b == 2 ? 2 : 0;
+    }
+    for (int i = 2; i < count; i++) {
+      RockTriangle t{};
+      t.p[0] = points[0]; t.p[1] = points[i - 1]; t.p[2] = points[i];
+      t.edge[0] = i == 2 ? edges[0] : 0; t.edge[1] = edges[i - 1]; t.edge[2] = i == count - 1 ? edges[count - 1] : 0;
+      t.picture = p->material->texture;
+      out.push_back(t);
     }
   }
 }

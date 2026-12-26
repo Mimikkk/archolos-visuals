@@ -99,6 +99,7 @@ static void ReadSettings() {
   g_wanted.steady = percent("SmoothOverTime");
   g_wanted.detail = percent("SurfaceDetail");
   g_wanted.litter = percent("GroundCover");
+  g_wanted.rocks = percent("RockShape");
   g_wanted.grass = percent("Grass");
   Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f, sparks %.0f, dust %.0f, fireflies %.0f, haze %.0f, fire shadows %.0f, exposure %.0f, beams %.0f, over time %.0f, detail %.0f, ground cover %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
@@ -176,7 +177,10 @@ static bool StillCamera(zMAT4& m) {
   static int frames = 0, place = -1;
   if (views.size() < 2 || !oCNpc::player) return false;
   const zVEC3 at = oCNpc::player->GetPositionWorld();
-  if ((at - last).Length() > 1000) { frames = 0; place++; }
+  // ZVISUALS_TURN: another view for each picture, without going anywhere
+  static const bool turn = GetEnvironmentVariableA("ZVISUALS_TURN", nullptr, 0) > 0;
+  if (turn) place = g_testFrame / 300;
+  if ((at - last).Length() > 1000) { frames = 0; if (!turn) place++; }
   last = at;
   // until the player has landed on the ground
   if (frames++ < 40) stand = at;
@@ -568,12 +572,13 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
     auto& list = *(zCArray<zCPolygon*>*)polygons;
     const int kind = list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1;
     bark = kind == kBark;
+    Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr);
     Post_Detail(kind == kBark ? -1 : kind, true);
   }
   // round logs and bark are drawn with all their folds already
   if (relief) Post_Relief((bark ? 0.9f : 1.9f) * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
   Hook_Pack(manager, polygons, shader);
-  if (relief) Post_Relief(0, 0, 0);
+  if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr); }
 }
 
 // the round spot below people and things: not together with real shadows
