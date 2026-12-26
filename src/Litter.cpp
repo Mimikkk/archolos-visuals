@@ -152,7 +152,7 @@ void Litter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   device->SetVertexShaderConstantF(48, set, 1);
   float light[2][4] = {};
   Scene_Light(light[0], light[1]);
-  device->SetVertexShaderConstantF(78, light[0], 2);
+  device->SetVertexShaderConstantF(108, light[0], 2);
   for (auto& h : g_heaps) {
     if (!h.second.triangles) continue;
     device->SetStreamSource(0, h.second.points, 0, sizeof(LitterPoint));

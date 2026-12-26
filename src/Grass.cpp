@@ -122,9 +122,9 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   float feet[8][4] = {}, light[2][4] = {}, speed[8] = {};
   const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
   Scene_Feet(at, feet, speed);
-  device->SetVertexShaderConstantF(70, feet[0], 8);
+  device->SetVertexShaderConstantF(100, feet[0], 8);
   Scene_Light(light[0], light[1]);
-  device->SetVertexShaderConstantF(78, light[0], 2);
+  device->SetVertexShaderConstantF(108, light[0], 2);
   device->SetTexture(0, g_picture);
   device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
   device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 4);

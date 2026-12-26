@@ -537,9 +537,9 @@ float4 PS_Shadow(float3 t : TEXCOORD0) : COLOR {
 // Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
 // people and animals: place, radius
-float4 Feet[8] : register(c70);
+float4 Feet[8] : register(c100);
 // the light of this hour where the world has none and where it has all
-float4 GrassLight[2] : register(c78);
+float4 GrassLight[2] : register(c108);
 void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
@@ -1572,7 +1572,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
     // fog lies over everything like milk. The darkest parts of the picture are allowed to be dark
     float black = min(max(meter.y - 0.075, 0) * 0.75, 0.050) * lerp(1, 0.35, dark) * saturate(Inside.w) * Rain.w;
     c = max(c - black * saturate(1 - dot(c, kLight) * 1.6), 0);
-    float want = lerp(0.155, lerp(lerp(0.32, 0.23, Dusk()), 0.14, dark), Rain.w), most = lerp(1.25, lerp(2.05, 1.35, dark), Rain.w);
+    float want = lerp(0.155, lerp(lerp(0.32, 0.23, Dusk()), 0.14, dark), Rain.w), most = lerp(1.75, lerp(2.05, 1.35, dark), Rain.w);
     float exposure = lerp(1, clamp(pow(want * (1 - mean) / (mean * (1 - want)), 0.75), 0.62, most), saturate(Inside.w));
     float was = max(c.r, max(c.g, c.b)), is = was * exposure / (1 + was * (exposure - 1));
     c *= is / max(was, 0.0001);
