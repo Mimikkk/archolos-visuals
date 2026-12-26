@@ -462,9 +462,11 @@ void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vec
   // Water that falls in this square. Its edge and its foot are where the highest and the lowest corner are, among those that are near
   for (const auto& p : from.polygons) if (p.fall && p.mine) {
     float high = -1e9f, low = 1e9f;
+    // the last number is the place across the water, for streaks that run straight down
+    const float h = std::max(sqrtf(p.n[0] * p.n[0] + p.n[2] * p.n[2]), 0.01f);
     const Vec m = At(from.points[p.first]);
     for (const auto& q : from.polygons) if (q.fall) for (int i = 0; i < q.count; i++) { const Vec v = At(from.points[q.first + i]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 900.0f * 900.0f) { high = std::max(high, v.y); low = std::min(low, v.y); } }
-    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low }) falls.push_back(c); }
+    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low, (v.x * p.n[2] - v.z * p.n[0]) / h }) falls.push_back(c); }
   }
   // what must stay free
   for (const auto& p : from.polygons) {

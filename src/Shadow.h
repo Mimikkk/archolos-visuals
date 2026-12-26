@@ -37,8 +37,7 @@ namespace ENGINE {
   const std::vector<RockFoot>* Rock_Feet(unsigned key);
   void Grass_Again(unsigned key);
   void Litter_Again(unsigned key);
-  // Post.cpp: walls are painted by the shader of the relief, and need its numbers. Returns how many pixels the height map has
-  void Post_WallLight(const Place& place);
+  // Post.cpp: the grain for a wall. Returns how many pixels its height map has
   float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain);
   // Post.cpp: what Direct3D has for a picture of the game (zCTexture), if it has been drawn lately
   IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights);

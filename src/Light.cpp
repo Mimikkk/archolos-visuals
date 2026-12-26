@@ -319,7 +319,7 @@ Lamps LampsNow(zCCamera& camera) {
         const float x = list[k].at[0] - tip[0], y = list[k].at[1] - tip[1], z = list[k].at[2] - tip[2], d = x * x + y * y + z * z;
         if (d < off && d + later < list[k].off) { off = d; best = &list[k]; }
       }
-      if (best) { best->off = off + later; best->source = tip; best->size = range > 0 ? range : 400; }
+      if (best) { best->off = off + later; best->source = tip; best->size = range > 0 ? range : -400; }
     }
     if (range <= 0) continue;
     // one fire is made of several things, and some have a light of their own
@@ -342,6 +342,12 @@ Lamps LampsNow(zCCamera& camera) {
     list.push_back({ 0, at, range, { 400 * flicker, 215 * flicker, 85 * flicker }, at, false, at, range, 0 });
   }
 
+  // Some lights of the game change between red and white all the time. Where a flame burns, it is the flame that shines
+  for (Near& n : list) if (n.size > 0 && n.off < 1e5f) {
+    const float l = std::max(n.color.r * 0.30f + n.color.g * 0.59f + n.color.b * 0.11f, 60.0f);
+    n.color = { l * 1.62f, l * 0.84f, l * 0.30f };
+    n.flame = true;
+  }
   for (Near& n : list) {
     const zVEC3 p = n.at;
     n.where = p;
@@ -388,6 +394,21 @@ Lamps LampsNow(zCCamera& camera) {
     std::swap(l.color[i], l.color[to]);
     std::swap(l.source[i], l.source[to]);
   }
+  // the same place in the list of the sparks for as long as a lamp is near
+  struct Kept { long long key = 0; bool used = false; };
+  static Kept kept[12];
+  for (Kept& k : kept) k.used = false;
+  long long keys[12] = {};
+  const int many = (int)l.light[2];
+  for (int i = 0; i < many; i++) {
+    // where the flame is in the world: the camera must not count
+    float w[3];
+    for (int j = 0; j < 3; j++) w[j] = eye[j] + m[0][j] * l.source[i][0] + m[1][j] * l.source[i][1] + m[2][j] * l.source[i][2];
+    keys[i] = ((long long)floorf(w[0] / 60 + 0.5f) & 0xFFFFF) << 40 | ((long long)floorf(w[1] / 60 + 0.5f) & 0xFFFFF) << 20 | ((long long)floorf(w[2] / 60 + 0.5f) & 0xFFFFF);
+    l.slot[i] = -1;
+    for (int k = 0; k < 12; k++) if (!kept[k].used && kept[k].key == keys[i]) { kept[k].used = true; l.slot[i] = k; break; }
+  }
+  for (int i = 0; i < many; i++) for (int k = 0; k < 12 && l.slot[i] < 0; k++) if (!kept[k].used) { kept[k] = { keys[i], true }; l.slot[i] = k; }
   static const bool test = GetEnvironmentVariableA("ZVISUALS_TEST", nullptr, 0) > 0;
   static int calls = 0;
   if (test && ++calls % 140 == 100) {

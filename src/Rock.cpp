@@ -222,7 +222,7 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
       const UINT size = (UINT)(job->falls.size() * sizeof(float));
       void* into = nullptr;
       Drop(w.falls);
-      if (SUCCEEDED(device->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &w.falls, nullptr)) && SUCCEEDED(w.falls->Lock(0, size, &into, 0))) { memcpy(into, job->falls.data(), size); w.falls->Unlock(); w.fallCount = (UINT)job->falls.size() / 15; }
+      if (SUCCEEDED(device->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &w.falls, nullptr)) && SUCCEEDED(w.falls->Lock(0, size, &into, 0))) { memcpy(into, job->falls.data(), size); w.falls->Unlock(); w.fallCount = (UINT)job->falls.size() / 18; }
       else Drop(w.falls);
     }
     if (job->pieces.empty()) continue;
@@ -311,8 +311,9 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   UINT pieces = 0, triangles = 0, calls = 0, lost = 0;
   const void* last = nullptr;
   IDirect3DTexture9* picture = nullptr;
+  bool heightsNow = false;
   // how far stone, roofs and planks stand out, in cm. Beams are done by the pixel shader: their edges are sharper than any mesh
-  static const float kHigh[6] = { 0, 0, 15.0f, 0, 14.0f, 4.5f };
+  static const float kHigh[6] = { 0, 0, 17.0f, 0, 14.0f, 6.0f };
   for (DWORD s : { 1, 2 }) {
     const DWORD slot = D3DVERTEXTEXTURESAMPLER0 + s;
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(slot, a, D3DTADDRESS_WRAP);
@@ -321,12 +322,12 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   // ZVISUALS_HIGH: for tests, walls stand out so many times as far
   static const float more = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_HIGH", v, sizeof(v)) > 0 ? (float)atof(v) : 1.0f; }();
   for (const bool walls : { false, true }) {
-  if (walls) { device->SetVertexShader(wallVs); device->SetPixelShader(wallPs); last = nullptr; Post_WallLight(place); }
+  if (walls) { device->SetVertexShader(wallVs); device->SetPixelShader(wallPs); last = nullptr; }
   for (auto& c : g_rock) {
     RockCell& cell = c.second;
     if (!cell.pieces || hidden(cell.low, cell.high)) continue;
     const float cellAway = way(cell.low, cell.high);
-    if (walls && cellAway > 2800) continue;
+    if (walls && cellAway > 20000) continue;
     for (size_t i = 0; i < cell.batches.size();) {
       const RockBatch& b = cell.batches[i];
       UINT count = b.count;
@@ -339,17 +340,18 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
         const float d = way(b.low, b.high);
         level = d < 320 ? 0 : d < 1000 ? 1 : d < 2300 ? 2 : d < 4600 ? 3 : 4;
         if (!b.large) level = std::min(level + 1, kLevels - 1);
-        if (hidden(b.low, b.high) || (walls && d > 2800)) { i = next; continue; }
+        if (hidden(b.low, b.high)) { i = next; continue; }
       }
       i = next;
-      if (b.picture != last) { last = b.picture; IDirect3DTexture9* heights = nullptr; picture = Post_TextureOf(b.picture, &heights); device->SetTexture(0, picture); device->SetTexture(1, heights);
+      if (b.picture != last) { last = b.picture; IDirect3DTexture9* heights = nullptr; picture = Post_TextureOf(b.picture, &heights); heightsNow = heights != nullptr; device->SetTexture(0, picture); device->SetTexture(1, heights);
         if (walls && picture) {
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 1, heights);
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 2, picture);
-          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] * more : 0.0f, b.kind == SHAPE_BEAMS ? 1.0f : 0.0f, size, 0 };
+          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] * more : 0.5f, b.kind == SHAPE_ROOF ? 1.0f : 0.0f, size, 0 };
           device->SetVertexShaderConstantF(76, wall, 1);
+          device->SetPixelShaderConstantF(76, wall, 1);
         } }
-      if (!picture) { lost += count; continue; }
+      if (!picture || (walls && !heightsNow)) { lost += count; continue; }
       const Pattern& p = g_patterns[level];
       device->SetStreamSource(0, p.points, 0, 8);
       device->SetStreamSourceFreq(0, D3DSTREAMSOURCE_INDEXEDDATA | count);
@@ -378,7 +380,7 @@ void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   static IDirect3DVertexDeclaration9* layout = nullptr;
   static IDirect3DDevice9* owner = nullptr;
   if (owner != device) { layout = nullptr; owner = device; }
-  const D3DVERTEXELEMENT9 elements[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
+  const D3DVERTEXELEMENT9 elements[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
   if (!layout && FAILED(device->CreateVertexDeclaration(elements, &layout))) return;
   device->SetVertexDeclaration(layout);
   device->SetVertexShader(vs);
@@ -398,7 +400,7 @@ void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
   // the light of the shaders lies on the water and not on the rock behind it
   for (auto& c : g_rock) if (c.second.falls) {
-    device->SetStreamSource(0, c.second.falls, 0, 20);
+    device->SetStreamSource(0, c.second.falls, 0, 24);
     device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, c.second.fallCount);
   }
   device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);

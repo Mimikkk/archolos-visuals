@@ -28,8 +28,10 @@ namespace ENGINE {
   // the lights around the camera: strength, 12 places with range, 12 colors
   struct Lamps {
     float light[4], place[12][4], color[12][4];
-    // where the flame really is: the game puts its lights in front of torches. The last one: size of the flame, 0 = nothing burns there
+    // where the flame really is: the game puts its lights in front of torches. The last one: size of the flame, 0 = nothing burns there, below 0 = magic
     float source[12][4];
+    // sparks of a lamp are always the same cards, whatever its place in the list is
+    int slot[12];
     // the same lamps, standing where their flames are. sparks: only those with a flame count
     Lamps AtSource(bool sparks) const {
       Lamps l = *this;
@@ -37,8 +39,12 @@ namespace ENGINE {
         for (int j = 0; j < 3; j++) l.place[i][j] = source[i][j];
         if (!sparks) continue;
         l.place[i][3] = source[i][3];
-        if (source[i][3] <= 0) l.color[i][3] = 0;
       }
+      if (!sparks) return l;
+      const Lamps mine = l;
+      for (int i = 0; i < 12; i++) l.color[i][3] = 0;
+      for (int i = 0; i < (int)light[2]; i++) if (source[i][3] != 0) for (int j = 0; j < 4; j++) { l.place[slot[i]][j] = mine.place[i][j]; l.color[slot[i]][j] = mine.color[i][j]; }
+      l.light[2] = 12;
       return l;
     }
   };

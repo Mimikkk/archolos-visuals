@@ -51,8 +51,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock", "PS_Fall" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, FALL, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock", "PS_Fall", "PS_Wall" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, FALL, WALL, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -322,12 +322,6 @@ static bool PlantShader(DWORD fvf, bool leaf) {
   return true;
 }
 
-void Post_WallLight(const Place& place) {
-  const float numbers[16] = { 1.3f * g_set.relief, 2600, 0.5f * g_set.gloss, place.weather[1], g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
-  const float fog[8] = { place.above[0], place.above[1], place.above[2], 1, place.sea[1], place.sea[2], 1, 0 };
-  g_device->SetPixelShaderConstantF(0, numbers, 4);
-  g_device->SetPixelShaderConstantF(60, fog, 2);
-}
 float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
   D3DSURFACE_DESC d{};
   picture->GetLevelDesc(0, &d);
@@ -943,10 +937,8 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   if (rock) {
     D3DVIEWPORT9 view{};
     g_device->GetViewport(&view);
-    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_moreVs[VS_WALL], g_ps[RELIEFFAST], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
+    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_moreVs[VS_WALL], g_ps[WALL], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
     Profile_Mark("rock");
-    // walls have used some registers for something else
-    g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
     g_device->SetTexture(5, g_detail[0]);
   }
   if (litter) {

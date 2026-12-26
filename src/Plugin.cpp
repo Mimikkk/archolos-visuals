@@ -583,7 +583,7 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
     const int kind = list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1;
     bark = kind == kBark;
     const int shape = list.GetNum() > 0 && list[0] ? Scene_Shape(list[0]) : 0;
-    Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr, Post_HasRock() && shape == SHAPE_ROCK, shape == SHAPE_BEAMS);
+    Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr, Post_HasRock() && shape != SHAPE_NONE && shape != SHAPE_BEAMS, shape == SHAPE_BEAMS);
     Post_Detail(kind == kBark ? -1 : kind, true);
   }
   // round logs and bark are drawn with all their folds already
