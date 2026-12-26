@@ -600,7 +600,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
     * lerp(float3(1.09, 0.98, 0.80), float3(0.88, 1.0, 0.94), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
   // plants have a color of their own, and some of them are dying
-  if (kind > 3.5) c.rgb *= lerp(float3(0.80, 0.72, 0.74), float3(1.05, 0.66, 0.50), step(0.87, frac(k.z * 5.3))) * lerp(0.78, 1.12, frac(k.z * 3.1));
+  if (kind > 3.5) c.rgb *= lerp(float3(0.80, 0.72, 0.74), float3(0.78, 0.60, 0.46), step(0.90, frac(k.z * 5.3))) * lerp(0.78, 1.12, frac(k.z * 3.1));
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 }
 float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
@@ -800,7 +800,7 @@ void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
   float away = length(old - eye), out_ = RockOut(old, n, away) * back;
   // not into what stands in front of it: water, bridges, houses
   out_ = min(out_, dot(room.xyz, a) * 240 + 1);
-  float3 to = old + n * out_ - float3(0, 50 * foot * step(1, out_), 0);
+  float3 to = old + n * out_ - float3(0, 130 * foot * step(1, out_), 0);
   p = FromWorld(to - eye);
   o = Closer(p, 0.6 + p.z * 0.0006);
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, all.a), back);
@@ -883,7 +883,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float size = which > Even(dot_ + 37) ? 1 / 760.0 : 1 / 330.0;
   float3 mean = tex2Dlod(Picture, float4(uv, 0, 12)).rgb;
   // a picture that is green or yellow as a whole: soil and grass on the rock
-  float soil = saturate((mean.g - max(mean.r * 0.86, mean.b * 1.35)) * 16);
+  float soil = max(saturate((mean.g - max(mean.r * 0.86, mean.b * 1.35)) * 16), saturate((mean.g / max(mean.b, 0.01) - 1.55) * 2.5) * saturate((mean.g / max(mean.r, 0.01) - 0.78) * 12));
   float3 c1 = tex2Dgrad(Picture, q * size, qx * size, qy * size).rgb, soft1 = tex2Dlod(Picture, float4(q * size, 0, 3.4)).rgb;
   float3 grain = (c1 + 0.05) / (soft1 + 0.05);
   float nearer = saturate(1.6 - away / 420);
@@ -946,7 +946,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float3 c = paint * (light.rgb + 0.035) * max(much, float3(0.36, 0.33, 0.29)) * lift;
   // grass is green, whatever color the light has
   float turf = max(grows, top * 0.9);
-  c = lerp(c, dot(c, kLight) * float3(0.90, 1.10, 0.44), 0.85 * turf);
+  c = lerp(c, dot(c, kLight) * float3(1.0, 1.06, 0.46), 0.85 * turf);
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, 1);
 }
@@ -966,7 +966,7 @@ float4 PS_Fall(float4 t : TEXCOORD0, float3 p : TEXCOORD1) : COLOR {
   float streak = wide * 0.45 + lerp(thin, 0.5, saturate(pixel / 14 - 0.3)) * 0.35 + lerp(drops, 0.5, saturate(pixel / 5 - 0.3)) * 0.20;
   float foam = saturate(exp(-t.w / 130) * 1.1 + exp(-t.z / 45) * 0.5);
   float light = dot(GrassLight[1].rgb, kLight) + 0.05;
-  float3 c = lerp(float3(0.40, 0.50, 0.55), float3(1.0, 1.02, 1.02), saturate((streak - 0.30) * 2.1 + foam)) * light * 1.35 * lerp(1, Above.rgb / max(dot(Above.rgb, kLight), 0.02), 0.35);
+  float3 c = lerp(float3(0.40, 0.50, 0.55), float3(1.0, 1.02, 1.02), saturate((streak - 0.36) * 1.9 + foam)) * light * 0.98 * lerp(1, Above.rgb / max(dot(Above.rgb, kLight), 0.02), 0.35);
   float a = saturate(0.42 + (streak - 0.40) * 2.2 * lerp(0.5, 1, torn) + foam * 0.6);
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, a);
