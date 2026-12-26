@@ -19,7 +19,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.8.3"
+#define ZV_VERSION "0.9.0"
 
 namespace ENGINE {
 

@@ -46,7 +46,7 @@ Copy `zVisuals.dll` to `TheChroniclesOfMyrtana\System\Autorun\`. To uninstall, d
 | `SunnyAir` | The air takes the color of the sun: gold in the evening |
 | `Shader` | 0 = only the light of the night |
 
-The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.h`.
+The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.hlsl`.
 
 ## What it needs
 
