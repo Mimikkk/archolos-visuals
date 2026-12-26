@@ -51,8 +51,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall", "VS_Fall" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, VS_FALL, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock", "PS_Fall", "PS_Wall" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, FALL, WALL, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Fall", "PS_Wall" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, FALL, WALL, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -331,6 +331,17 @@ float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
   if (g_detail[grain]) g_device->SetTexture(5, g_detail[grain]);
   return size[0];
 }
+// Cliffs are drawn by the shader of the relief, with the numbers that the ground of the world had in this picture
+static float g_worldGloss = 0, g_worldWet = 0;
+void Post_Cliff(const Place& place) {
+  float numbers[16] = { 1.9f * g_set.relief, 2600, g_worldGloss, g_worldWet };
+  memcpy(numbers + 4, g_reliefSun, 16); memcpy(numbers + 8, g_reliefLamp, 16); memcpy(numbers + 12, g_reliefUp, 12);
+  const float fog[8] = { place.above[0], place.above[1], place.above[2], 1, place.sea[1], place.sea[2], 1, 0 };
+  g_device->SetPixelShaderConstantF(0, numbers, 4);
+  g_device->SetPixelShaderConstantF(60, fog, 2);
+  g_device->SetPixelShaderConstantF(72, g_crown, 2);
+}
+void Post_CliffEnd(const View& eye) { g_device->SetPixelShaderConstantF(3, &eye.nearest, 1); }
 // true: the shader is set, and the drawing has to be followed by ReliefOff
 static bool g_putPlant = false;
 // what the game wanted: does it write distances
@@ -444,6 +455,8 @@ void Post_Relief(float depth, float gloss, float wet) {
   if (g_is11 || g_broken || !g_device || !g_vs || !g_depthSurface) depth = 0;
   const bool was = g_reliefDepth > 0, on = depth > 0;
   g_reliefDepth = depth;
+  // only the world has pictures
+  if (on && g_pictureNow) { g_worldGloss = gloss; g_worldWet = wet; }
   if (on) {
     const float numbers[16] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
     g_device->SetPixelShaderConstantF(0, numbers, 4);
@@ -937,7 +950,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   if (rock) {
     D3DVIEWPORT9 view{};
     g_device->GetViewport(&view);
-    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_moreVs[VS_WALL], g_ps[WALL], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
+    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[RELIEFFAST], g_moreVs[VS_WALL], g_ps[WALL], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
     Profile_Mark("rock");
     g_device->SetTexture(5, g_detail[0]);
   }

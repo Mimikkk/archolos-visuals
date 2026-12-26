@@ -26,7 +26,10 @@ namespace ENGINE {
   void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);
   void Grass_Drop();
 
-  // Rock.cpp: cliffs with a shape
+  // Post.cpp: the numbers for the shader of cliffs, and what the others need after it
+  void Post_Cliff(const Place& place);
+  void Post_CliffEnd(const View& eye);
+  // Rock.cpp: cliffs and walls with a shape
   bool Rock_Near(IDirect3DDevice9* device, const Place& place);
   void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DVertexShader9* wallVs, IDirect3DPixelShader9* wallPs, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height);
   void Rock_Drop();

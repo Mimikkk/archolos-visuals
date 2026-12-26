@@ -60,7 +60,7 @@ The first start takes some seconds longer: the shaders are built once and kept i
 | `Exposure` | The eye gets used to dark and bright places |
 | `SmoothOverTime` | Smooths edges with the pictures before (temporal anti-aliasing). Fine lines stop flickering |
 | `SurfaceDetail` | Fine grain of stone, wood, soil and sand, seen from close by |
-| `RockShape` | Cliffs, rocks and mountains get a real shape: blocks, pillars and cracks instead of a flat picture. Walls, roofs and planks stand out as well |
+| `RockShape` | Cliffs keep the look of the game, but their surface is no longer flat: it follows their picture by a few centimeters. Walls, roofs and planks stand out as well |
 | `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there. Ferns, flowers, broad leaves and nettles stand between it |
 | `GroundCover` | Small stones and leaves on the ground, rubble at the foot of rocks, and leaves that fall in forests |
 | `Shader` | 0 = only the light of the night |
