@@ -1,40 +1,43 @@
 # gothic-union-visuals
 
-Also on [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194).
+A Union plugin with new light, weather, water and plants for *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* and *Gothic I*. No texture of the game is replaced.
 
-Union plugin for *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* and *Gothic I*: nights in which something can be seen, shadows of the sun,
-better water and clouds, grass, wind, and ground and walls with depth.
+[![Archolos without the plugin (left) and with it (right)](docs/demo.webp)](docs/demo.mp4)
 
-**F8 switches everything off and on**, to compare.
+**F8** switches everything off and on.
+
+- Shadows of the sun, of people and of the three nearest fires
+- Nights in which you can see something
+- Clouds with volume, a sea with waves, wet ground after rain
+- Grass, ferns and fallen leaves. Trees and bushes move in gusts
+- Cliffs, walls, roofs and ground with real depth
+
+![A bridge, without and with the plugin](docs/bridge.jpg)
+![A campfire at midnight, without and with the plugin](docs/night.jpg)
 
 ## Install
 
-| Game | File |
-|---|---|
-| *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* (2.6) | `zVisuals-<version>-Gothic2-Archolos.zip` |
-| *Gothic I* (1.08k_mod) | `zVisuals-<version>-Gothic1.zip` |
+You need the renderer **Vulkan DXVK 1.10.3** of GLegacyAltRenderer (`Renderer = 5` in `legacyaltrenderer.ini`). With GD3D11 you only get brighter nights, wind and the colors. Other renderers were not tested.
 
-Download the package for your game from the [latest release](https://github.com/Mimikkk/gothic-union-visuals/releases/latest), close the game and unpack it into the
-folder of the game. The file ends up at `System\Autorun\zVisuals.dll`. Archolos already
-has [Union](https://worldofplayers.ru/threads/40376/), which loads the plugin; Gothic I and II need it installed first. A file for the
-wrong engine does nothing.
+Close the game and unpack the package from the [latest release](https://github.com/Mimikkk/gothic-union-visuals/releases/latest) into its folder. The file ends up at `System\Autorun\zVisuals.dll`. Delete it to uninstall. Saves do not change.
 
-To uninstall, delete the file. Saves do not change.
+| Game | Package | |
+|---|---|---|
+| Archolos | `-Gothic2-Archolos.zip` | Union is already part of the game |
+| Gothic II: Night of the Raven 2.6 | `-Gothic2-Archolos.zip` | needs [Union](https://worldofplayers.ru/threads/40376/) |
+| Gothic I 1.08k_mod | `-Gothic1.zip` | needs Union |
 
-The first start takes some seconds longer: the shaders are built once and kept in `System\zVisuals.cache`.
+The first start takes some seconds longer, because the shaders are built. Also on [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194).
 
-## Not released yet
+## What it costs
 
-The code here is newer than version 0.9.0. The next version brings:
-- Cliffs, walls and roofs whose surface is no longer flat (`RockShape`)
-- Wind that moves branches and leaves one by one. Bushes give way to people
-- Ferns, flowers, broad leaves and nettles in the grass, rubble at the foot of rocks
-- Waterfalls with streaks and foam
-- Mountains that can still be seen in the haze, and haze that is less blue
+About 2 ms of each picture at a river and under a cliff in Archolos, and up to 4 ms in other places with version 0.9.0 (RTX 3060 Laptop, 1920 x 1080, MSAA x2). With MSAA x4 and more that PC did not always reach 60 pictures per second. Gothic I and II were not measured.
+
+Nobody has played through a game with it yet. It was tested on one PC with loads, saves, level changes and pictures of some places, mostly in Archolos. If something looks wrong, open an issue with `System\zVisuals.log`.
 
 ## Settings
 
-`System\Gothic.ini`, section `[VISUALS]`. The entries appear after the first start. 0 = off, 100 = as intended, up to 200.
+`System\Gothic.ini`, section `[VISUALS]`, after the first start. 0 = off, 100 = normal, up to 200.
 
 | Entry | |
 |---|---|
@@ -70,37 +73,15 @@ The code here is newer than version 0.9.0. The next version brings:
 | `Exposure` | The eye gets used to dark and bright places |
 | `SmoothOverTime` | Smooths edges with the pictures before (temporal anti-aliasing). Fine lines stop flickering |
 | `SurfaceDetail` | Fine grain of stone, wood, soil and sand, seen from close by |
-| `RockShape` | (not in 0.9.0) Cliffs keep the look of the game, but their surface is no longer flat: it follows their picture by a few centimeters. Walls, roofs and planks stand out as well |
+| `RockShape` | Cliffs, walls, roofs and planks are not flat any more. Their surface follows their texture by a few centimeters |
 | `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there. Ferns, flowers, broad leaves and nettles stand between it |
 | `GroundCover` | Small stones and leaves on the ground, rubble at the foot of rocks, and leaves that fall in forests |
 | `Shader` | 0 = only the light of the night |
 
-The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.hlsl`.
+`System\zVisuals.hlsl`, if you put one there, replaces the built-in shader `src/Shader.hlsl`.
 
-## What it needs
+## Build
 
-| Renderer | |
-|---|---|
-| **Vulkan DXVK 1.10.3** (GLegacyAltRenderer, `Renderer = 5` in `legacyaltrenderer.ini`) | everything. The effects were made and tested with this one |
-| other Direct3D 9 modes of GLegacyAltRenderer, like DXVK 2 | should be the same, not tested |
-| GD3D11 | light of the night, wind, shadows, clarity, sharpness, colors and glow. It has ambient occlusion, smooth edges and sun rays of its own (F11) |
-| the original renderer | only the light of the night, not tested |
+`. tools\common.ps1; Invoke-Build` for Archolos and Gothic II. For Gothic I run CMake with `-DENGINE=G1` and `-B build-g1` in a Visual Studio prompt for x86.
 
-MSAA can be off, x2, x4 or x8. With x4 and more the test PC did not always reach 60 pictures per second.
-
-Tested on one PC only (RTX 3060 Laptop, 1920 x 1080, GLegacyAltRenderer with DXVK 1.10.3, MSAA x2). In Archolos, without a limit for the
-frame rate, the effects of 0.9.0 took 0.9 to 4.0 ms of each picture in three places (a bridge, a forest, the harbour). Gothic I and II have not been
-measured. In the first seconds after a load the maps for shadows and relief are made, and pictures can take longer.
-
-Most of the work was done with Archolos. In Gothic I and II it was tested with loads, saves, changes of the world and pictures of a few places,
-but nobody has played through them with it. GD3D11 was only tested with Archolos.
-
-`System\zVisuals.log` tells what was found.
-
-## Development
-
-Build: `. tools\common.ps1; Invoke-Build` for Archolos and Gothic II. For Gothic I run CMake with `-DENGINE=G1` and a folder of its own
-(`-B build-g1`), in a Visual Studio prompt for x86.
-
-`tools/shots.sh <hour> <waypoint>...` changes between off and on in the real game; it needs
-[gothic-union-fastsave](https://github.com/Mimikkk/gothic-union-fastsave) next to this folder.
+`tools/shots.sh <hour> <waypoint>...` takes pictures without and with the plugin in the running game. It needs [gothic-union-fastsave](https://github.com/Mimikkk/gothic-union-fastsave) next to this folder.
