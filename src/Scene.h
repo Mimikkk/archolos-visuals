@@ -16,6 +16,8 @@ namespace ENGINE {
   const float kCell = 3000;
   // changes with every world. 0 = none
   unsigned Scene_World();
+  // the answer that Scene_World gave last, at the beginning of this picture. For what is asked for each polygon: looking takes a while
+  unsigned Scene_Known();
   // height of the sea: where most of the water is
   float Scene_Sea();
   // for tests: the nearest place where land goes below the sea, and the direction to the water

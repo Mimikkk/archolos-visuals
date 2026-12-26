@@ -200,6 +200,7 @@ static DWORD WINAPI RockThread(void*) {
   }
 }
 bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
+  Watch watch("rock near");
   const unsigned world = Scene_World();
   if (!world || !MakePatterns(device)) return false;
   if (world != g_rockWorld) { for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); } g_rock.clear(); g_feet.clear(); g_rockWorld = world; }

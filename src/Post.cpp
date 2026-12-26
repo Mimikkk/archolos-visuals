@@ -876,6 +876,7 @@ static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, f
 }
 // inside of a session: heights for new textures, a few in each picture
 static void MakeHeights() {
+  Watch watch("heights");
   g_picture++;
   static size_t turn = 0;
   if (g_picture % 12 == 0 && g_wanted.empty() && !g_heights.empty()) {
@@ -885,7 +886,8 @@ static void MakeHeights() {
     if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.source); g_heights.erase(it); }
     else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_wanted.push_back(it->first); }
   }
-  for (int n = 0; n < 6 && !g_wanted.empty(); n++) {
+  // few in each picture, or a new place makes the game stutter
+  for (int n = 0; n < 2 && !g_wanted.empty(); n++) {
     IDirect3DTexture9* from = g_wanted.back();
     g_wanted.pop_back();
     D3DSURFACE_DESC d{};
@@ -927,6 +929,7 @@ static void BindNoise() {
 }
 // Before everything else: for the light of the shaders it is a part of the world
 static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
+  Watch watch("grass, litter, rock");
   if ((g_set.grass <= 0 && g_set.litter <= 0 && g_set.rocks <= 0) || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
@@ -967,6 +970,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
 }
 
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
+  Watch watch("early");
   if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
   Profile_Mark("world");
   DrawGrass(eye, sun, place);
@@ -1068,6 +1072,20 @@ void Post_Begin() {
   // the game sets its camera only when it has changed
   if (g_havePlain) { const D3DMATRIX m = g_plain; g_device->SetTransform(D3DTS_PROJECTION, &m); }
 }
+// Something else is drawn in the middle of the picture, with a camera of its own. The smoothing over time waits, and goes on afterwards
+void Post_Aside(bool begin) {
+  static bool moving = false, steady = false, havePlain = false, was = false;
+  static D3DMATRIX plain{}, now{};
+  if (!g_device || g_is11) return;
+  if (begin) {
+    moving = g_moving; steady = g_steadyOn; plain = g_plain; havePlain = g_havePlain;
+    was = SUCCEEDED(g_device->GetTransform(D3DTS_PROJECTION, &now));
+    g_moving = g_steadyOn = false;
+    return;
+  }
+  g_moving = moving; g_steadyOn = steady; g_plain = plain; g_havePlain = havePlain;
+  if (was && Hook_SetTransform) Hook_SetTransform(g_device, D3DTS_PROJECTION, &now);
+}
 void Post_End() {
   if (!g_moving && !g_steadyOn) return;
   g_moving = false;
@@ -1124,6 +1142,7 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
 }
 
 void Post_Late(const View& eye, const Sun& sun, const Place& place) {
+  Watch watch("late");
   const bool ready = Ready();
   if (g_is11) { Post11_Late(); return; }
   if (!ready) return;
@@ -1255,7 +1274,7 @@ void Post_Rain(bool on) {
 }
 
 bool Post_ShowShade() { static const bool show = GetEnvironmentVariableA("ZVISUALS_SHADE", nullptr, 0) > 0; return show; }
-void Post_Save(const char* path) {
+void Post_Save(const char* path, bool quarter) {
   if (!g_searched) FindDevice();
   if (!g_device) return;
   IDirect3DSurface9* target = nullptr, * plain = nullptr;
@@ -1268,6 +1287,15 @@ void Post_Save(const char* path) {
     g_device->StretchRect(target, nullptr, flat, nullptr, D3DTEXF_NONE);
     Drop(target);
     target = flat;
+  }
+  // a quarter of the size, for films of single pictures
+  IDirect3DSurface9* less = nullptr;
+  if (quarter && SUCCEEDED(g_device->CreateRenderTarget(d.Width / 4, d.Height / 4, d.Format, D3DMULTISAMPLE_NONE, 0, FALSE, &less, nullptr))) {
+    g_device->StretchRect(target, nullptr, less, nullptr, D3DTEXF_LINEAR);
+    Drop(target);
+    target = less;
+    d.Width /= 4;
+    d.Height /= 4;
   }
   D3DLOCKED_RECT r{};
   if (SUCCEEDED(g_device->CreateOffscreenPlainSurface(d.Width, d.Height, d.Format, D3DPOOL_SYSTEMMEM, &plain, nullptr)) && SUCCEEDED(g_device->GetRenderTargetData(target, plain)) && SUCCEEDED(plain->LockRect(&r, nullptr, D3DLOCK_READONLY))) {

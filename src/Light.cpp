@@ -266,6 +266,7 @@ static float Visible(const zVEC3& lamp, const zVEC3& eye) {
 }
 
 Lamps LampsNow(zCCamera& camera) {
+  Watch watch("lamps");
   Lamps l{};
   l.light[0] = g_set.lamps;
   l.light[1] = g_set.bounce;

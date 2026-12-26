@@ -22,10 +22,13 @@ float Scene_Sea() { return Scene_World() ? g_sea : -1e6f; }
 
 // The polygons are in the leaves of the tree of the world. A polygon can be in several of them. The nodes above have coarser ones for the
 // distance, which are left out
+static unsigned g_number = 0;
+unsigned Scene_Known() { return g_number; }
 unsigned Scene_World() {
   static zCBspLeaf* known = nullptr;
   static int count = 0;
   static unsigned number = 0;
+  struct Tell { const unsigned& n; ~Tell() { if (known) g_number = n; } } tell{ number };
   zCBspTree* tree = ogame && ogame->GetGameWorld() ? &ogame->GetGameWorld()->bspTree : nullptr;
   if (!tree || !tree->bspRoot || !tree->leafList || tree->numLeafs <= 0) { known = nullptr; g_cells.clear(); return 0; }
   // a new world can get the same address as the one before, so some of its polygons are compared as well
@@ -113,6 +116,7 @@ bool Scene_Shore(const float near_[3], float at[3], float out[2]) {
 }
 
 void Scene_Cell(int x, int z, std::vector<ScenePoint>& out) {
+  Watch watch("cell");
   out.clear();
   const auto cell = g_cells.find(Key(x, z));
   if (cell == g_cells.end()) return;
@@ -133,7 +137,7 @@ struct Growth { float dense = 0; bool forest = false; };
 static Growth Dense(zCMaterial* m) {
   static std::unordered_map<zCTexture*, Growth> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   zCTexture* texture = m ? m->texture : nullptr;
   if (!texture || texture->hasAlpha) return {};
   const auto it = known.find(texture);
@@ -180,7 +184,7 @@ struct Strewn { float stones = 0, leaves = 0; };
 static Strewn Lies(zCMaterial* m) {
   static std::unordered_map<zCTexture*, Strewn> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   zCTexture* texture = m ? m->texture : nullptr;
   if (!texture || texture->hasAlpha) return {};
   const auto it = known.find(texture);
@@ -229,7 +233,7 @@ void Scene_Litter(int x, int z, std::vector<LitterGround>& out) {
 static bool IsRock(zCMaterial* m) {
   static std::unordered_map<zCTexture*, bool> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   zCTexture* texture = m ? m->texture : nullptr;
   if (!texture || texture->hasAlpha) return false;
   const auto it = known.find(texture);
@@ -245,7 +249,7 @@ static bool IsRock(zCMaterial* m) {
 static int WallOf(zCMaterial* m) {
   static std::unordered_map<zCTexture*, int> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   zCTexture* texture = m ? m->texture : nullptr;
   if (!texture || texture->hasAlpha) return SHAPE_NONE;
   const auto it = known.find(texture);
@@ -266,7 +270,7 @@ bool Scene_IsFall(void* polygon) {
   if (!p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) > 0.8f) return false;
   static std::unordered_map<zCTexture*, bool> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   const auto it = known.find(p->material->texture);
   if (it != known.end()) return it->second;
   const zSTRING name = p->material->texture->GetObjectName();
@@ -279,6 +283,7 @@ int Scene_Shape(void* polygon) {
 }
 
 bool Scene_CopyRock(int x, int z, RockSource& out) {
+  Watch watch("copy rock");
   out.polygons.clear();
   out.points.clear();
   const auto cell = g_cells.find(Key(x, z));
@@ -559,6 +564,7 @@ void Scene_Light(float dark[3], float bright[3]) {
 }
 
 void Scene_Standing(int x, int z, std::vector<Standing>& out) {
+  Watch watch("standing");
   out.clear();
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->bspTree.bspRoot) return;
   static zCArray<zCVob*> found;
@@ -641,6 +647,7 @@ void Scene_Forest(int x, int z, std::vector<ForestSpot>& out) {
 }
 
 void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out) {
+  Watch watch("things");
   out.clear();
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->bspTree.bspRoot) return;
   zTBBox3D box;
@@ -663,6 +670,7 @@ void Scene_Things(const float center[3], float range, std::vector<SceneThing>& o
 }
 
 void Scene_Mesh(const void* mesh, std::vector<ScenePoint>& out) {
+  Watch watch("mesh");
   out.clear();
   auto* m = (zCProgMeshProto*)mesh;
   for (int s = 0; s < m->numSubMeshes; s++) {

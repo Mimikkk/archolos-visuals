@@ -93,6 +93,7 @@ static void Aim(Map& m, const float center[3], const float sun[3], float range) 
 }
 
 static void DrawMap(IDirect3DDevice9* device, Map& m, float range, const std::vector<SceneThing>& things) {
+  Watch watch("draw map");
   device->SetRenderTarget(0, g_noColor);
   device->SetDepthStencilSurface(m.surface);
   const D3DVIEWPORT9 view = { 0, 0, (DWORD)m.size, (DWORD)m.size, 0, 1 };
@@ -128,6 +129,7 @@ static void DrawMap(IDirect3DDevice9* device, Map& m, float range, const std::ve
 }
 
 bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const Place& place, const float sun[3], ShadowMaps& out) {
+  Watch watch("shadow");
   const unsigned world = Scene_World();
   if (!world || !Make(device)) return false;
   if (world != g_world) {

@@ -31,7 +31,7 @@ The first start takes some seconds longer, because the shaders are built. Also o
 
 ## What it costs
 
-About 2 ms of each picture at a river and under a cliff in Archolos, and up to 4 ms in other places with version 0.9.0 (RTX 3060 Laptop, 1920 x 1080, MSAA x2). With MSAA x4 and more that PC did not always reach 60 pictures per second. Gothic I and II were not measured.
+3 to 4 ms of each picture while running through a harbour, a forest and a village in Archolos (RTX 3060 Laptop, 1920 x 1080, MSAA x2). With MSAA x4 and more that PC did not always reach 60 pictures per second. Gothic I and II were not measured.
 
 Nobody has played through a game with it yet. It was tested on one PC with loads, saves, level changes and pictures of some places, mostly in Archolos. If something looks wrong, open an issue with `System\zVisuals.log`.
 

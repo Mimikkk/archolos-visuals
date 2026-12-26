@@ -103,13 +103,30 @@ namespace ENGINE {
   void Post_Begin();
   // the world has been drawn, or not: from here on nothing is moved for the smoothing any more
   void Post_End();
+  // around a small world with a camera of its own that is drawn inside of the picture
+  void Post_Aside(bool begin);
   // while water is drawn: it leaves its distance in the depth map. False = there is no depth map, draw as usual
   bool Post_WaterBegin(const View& view);
   void Post_WaterEnd(const View& view, const Sun& sun, const Place& place);
   // when the whole world has been drawn
   void Post_Late(const View& view, const Sun& sun, const Place& place);
   // for tests: writes the picture as it is now to a file (.bmp)
-  void Post_Save(const char* path);
+  // for tests (ZVISUALS_TIMES): says when a part of the work takes long
+  struct Watch {
+    const char* const name;
+    LARGE_INTEGER begin;
+    Watch(const char* n) : name(n) { begin.QuadPart = 0; if (On()) QueryPerformanceCounter(&begin); }
+    ~Watch() {
+      if (!begin.QuadPart) return;
+      LARGE_INTEGER now, second;
+      QueryPerformanceCounter(&now);
+      QueryPerformanceFrequency(&second);
+      const float ms = (now.QuadPart - begin.QuadPart) * 1000.0f / second.QuadPart;
+      if (ms > 3) Log("SLOW %s %.1f ms", name, ms);
+    }
+    static bool On() { static const bool on = GetEnvironmentVariableA("ZVISUALS_TIMES", nullptr, 0) > 0; return on; }
+  };
+  void Post_Save(const char* path, bool quarter = false);
   // the shader as text, or the file that replaces it
   std::string ShaderSource();
 

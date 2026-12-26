@@ -19,7 +19,7 @@
 #include "Visuals.h"
 #include "Scene.h"
 
-#define ZV_VERSION "0.10.0"
+#define ZV_VERSION "0.10.1"
 
 namespace ENGINE {
 
@@ -184,11 +184,54 @@ static bool StillCamera(zMAT4& m) {
   last = at;
   // until the player has landed on the ground
   if (frames++ < 40) stand = at;
+  // ZVISUALS_WALK: the camera goes on at the speed of a runner, a little above the ground
+  static const bool walk = GetEnvironmentVariableA("ZVISUALS_WALK", nullptr, 0) > 0;
+  static float way = 0;
+  static LARGE_INTEGER before{};
+  if (walk) {
+    LARGE_INTEGER now, second;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&second);
+    if (before.QuadPart && frames > 100) way += std::min((now.QuadPart - before.QuadPart) / (float)second.QuadPart, 0.1f) * 600;
+    if (frames < 5) way = 0;
+    before = now;
+  }
   const size_t k = (size_t)std::max(place, 0) % (views.size() / 2) * 2;
   const float a = views[k] * 0.01745329f, down = views[k + 1] * 0.01745329f, s = sinf(a), c = cosf(a), cd = cosf(down), sd = sinf(down);
-  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd }, eye[3] = { stand[0] + s * 70, stand[1] + 95, stand[2] + c * 70 };
+  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd }, eye[3] = { stand[0] + s * (70 + way), stand[1] + 95 + std::min(way, 300.0f), stand[2] + c * (70 + way) };
   for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = ahead[i]; m[i][3] = eye[i]; }
   return true;
+}
+// ZVISUALS_TAKE=<pictures>: the player takes something every two seconds, and so many pictures are saved one by one
+static int TestTake() {
+  static const int count = [] {
+    char v[8] = {};
+    return GetEnvironmentVariableA("ZVISUALS_TAKE", v, sizeof(v)) > 0 ? atoi(v) : -1;
+  }();
+  return count;
+}
+static void TakeItem() {
+#if !defined(__G1)
+  oCNpc* p = oCNpc::player;
+  if (!p || !p->homeWorld || g_testFrame < 300 || !parser) return;
+  static oCItem* item = nullptr;
+  const int part = g_testFrame % 120;
+  auto key = [](WORD scan, bool down) { INPUT i{}; i.type = INPUT_KEYBOARD; i.ki.wScan = scan; i.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP); SendInput(1, &i, sizeof(i)); };
+  if (part == 40) {
+    const char* const names[] = { "ITMI_GOLD", "ITPO_HEALTH_01", "ITFO_APPLE" };
+    const int index = parser->GetIndex(zSTRING(names[g_testFrame / 120 % 3]));
+    if (index < 0) return;
+    item = zfactory->CreateItem(index);
+    zVEC3 at = p->GetPositionWorld() + p->GetAtVectorWorld() * 110.0f;
+    at[1] -= 60;
+    item->SetPositionWorld(at);
+    p->homeWorld->AddVob(item);
+    Log("TEST picture %d puts %s down", g_testFrame - 400, names[g_testFrame / 120 % 3]);
+  }
+  // the action key of a person, for whatever looks at it
+  if (part == 60) { if (item) p->SetFocusVob(item); key(0x1D, true); }
+  if (part == 75) { key(0x1D, false); Log("TEST picture %d: the thing is %s", g_testFrame - 400, item && item->homeWorld ? "still there" : "gone"); }
+#endif
 }
 void __fastcall Render_h(void*, void*);
 static auto Hook_Render = Union::CreateHook((void*)At(0x0063DBE0, 0x006C86A0), &Render_h, Union::HookType::Hook_Detours);
@@ -225,9 +268,35 @@ void __fastcall Render_h(void* self, void* edx) {
     static const bool always = GetEnvironmentVariableA("ZVISUALS_PROFILE", nullptr, 0) > 0;
     on = frames++ / 150 % 2 == 1 || always;
     if (Film() >= 0) on = Film() == 1;
+    // ZVISUALS_ONLY=0: off all the time
+    static const bool never = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_ONLY", v, sizeof(v)) > 0 && atoi(v) == 0; }();
+    if (never) on = false;
   }
   Use(on);
+  // ZVISUALS_TIMES: how long each picture takes. The mean hides a picture that stands still
+  static const bool times = GetEnvironmentVariableA("ZVISUALS_TIMES", nullptr, 0) > 0;
+  if (times && ogame) {
+    static LARGE_INTEGER last{}, second{};
+    static std::vector<float> all;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!second.QuadPart) QueryPerformanceFrequency(&second);
+    const float ms = (now.QuadPart - last.QuadPart) * 1000.0f / second.QuadPart;
+    last = now;
+    if (g_testFrame > 200) all.push_back(ms);
+    if (all.size() == 600) {
+      std::vector<float> s = all;
+      std::sort(s.begin(), s.end());
+      float sum = 0;
+      for (float x : s) sum += x;
+      Log("TIMES %s: mean %.2f, median %.2f, 95%% %.2f, 99%% %.2f, slowest %.1f %.1f %.1f ms, more than twice the median: %d of 600", g_set.on ? "on" : "off", sum / 600, s[300], s[570], s[594], s[599], s[598], s[597], (int)(s.end() - std::upper_bound(s.begin(), s.end(), s[300] * 2)));
+      all.clear();
+    }
+  }
+  if (TestTake() >= 0) TakeItem();
   Hook_Render(self, edx);
+  // every single picture, with the interface
+  if (TestTake() >= 0 && g_testFrame >= 400 && g_testFrame < 400 + TestTake()) { char path[64]; sprintf(path, "zVisuals-f%04d.bmp", g_testFrame - 400); Post_Save(path, true); }
 }
 
 // The world has been drawn, the interface has not
@@ -269,6 +338,20 @@ static int NestTest() {
 void __fastcall WorldRender_h(void*, void*, zCCamera&);
 static auto Hook_WorldRender = Union::CreateHook((void*)At(0x005F3EC0, 0x00621700), &WorldRender_h, Union::HookType::Hook_Detours);
 void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
+  // Items are drawn in small worlds of their own: in the inventory, and by other plugins (Hedin's Quick Loot shows what was taken) even in the
+  // middle of our picture. That one is not ours, and it must not end ours
+  if (!ogame || world != ogame->GetGameWorld()) {
+    zCCamera* const camera_ = g_camera;
+    const bool early = g_early, inside = camera_ != nullptr;
+    if (TestTake() >= 0 && g_testFrame >= 400) { static int told = 0; if (told++ < 6) Log("TEST picture %d: another world, %s", g_testFrame - 400, inside ? "inside of the picture" : "outside"); }
+    g_camera = nullptr;
+    if (inside) Post_Aside(true);
+    Hook_WorldRender(world, edx, camera);
+    if (inside) Post_Aside(false);
+    g_camera = camera_;
+    g_early = early;
+    return;
+  }
   zMAT4 before{};
   zCVob* const eyes = Film() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
   if (eyes) {
@@ -280,7 +363,6 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
   if (still) { seen = still->trafoObjToWorld; StillCamera(still->trafoObjToWorld); }
   struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
-  // items in the inventory are drawn in small worlds of their own
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
     g_camera = &camera;
@@ -326,7 +408,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     }
   }
   remember();
-  Hook_WorldRender(world, edx, camera);
+  { Watch watch("world with early"); Hook_WorldRender(world, edx, camera); }
   struct End { ~End() { Post_End(); } } end;
   static bool loading = false;
   if (NestTest() >= 0 && ours && !loading && g_testFrame % 300 == 250 && gameMan) {
@@ -382,7 +464,7 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
   // 0 = no water, 1 = a lake, a pond or a river, 2 = the sea. The sea has one height and never the texture of a swamp
   static std::unordered_map<zCTexture*, bool> swamps;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); swamps.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); swamps.clear(); }
   auto kind = [&](zCRndAlphaSortObject* o) {
     if (*(void***)o != kWorldPoly) return 0;
     const zCPolygon* p = ((WorldPoly*)o)->poly;
@@ -556,7 +638,7 @@ static int MadeOf(zCMaterial* material) {
   // the engine may use an address again for something else
   static std::unordered_map<zCTexture*, int> known;
   static unsigned world = 0, calls = 0;
-  if (world != Scene_World() || ++calls > 400000) { world = Scene_World(); calls = 0; known.clear(); }
+  if (world != Scene_Known() || ++calls > 400000) { world = Scene_Known(); calls = 0; known.clear(); }
   const auto it = known.find(texture);
   if (it != known.end()) return it->second;
   const zSTRING name = texture->GetObjectName();
@@ -613,7 +695,7 @@ static float LeafOf(zCMaterial* material) {
   if (!texture || !texture->hasAlpha) return 0;
   static std::unordered_map<zCTexture*, float> known;
   static unsigned world = 0;
-  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  if (world != Scene_Known()) { world = Scene_Known(); known.clear(); }
   const auto it = known.find(texture);
   if (it != known.end()) return it->second;
   const zSTRING name = texture->GetObjectName();

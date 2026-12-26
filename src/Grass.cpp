@@ -5,6 +5,10 @@
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 #include "Scene.h"
 #include "Shadow.h"
@@ -40,16 +44,20 @@ static unsigned g_seed = 1;
 static float Chance() { g_seed = g_seed * 1664525u + 1013904223u; return (g_seed >> 8) / 16777216.0f; }
 
 void Grass_Again(unsigned key) { const auto it = g_fields.find(key); if (it != g_fields.end()) it->second.ready = false; }
-static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
-  field.ready = true;
-  Drop(field.buffer);
-  field.tufts = field.far_ = 0;
-  static std::vector<GrassGround> ground;
-  Scene_Grass(cx, cz, ground);
-  static std::vector<Standing> things;
-  things.clear();
-  if (!ground.empty()) Scene_Standing(cx, cz, things);
-  static std::vector<GrassCorner> corners;
+// Growing the grass of a square takes up to 14 ms. The game only copies what is there, another thread does the rest
+struct GrassJob {
+  unsigned world, key; int cx, cz; float sea;
+  std::vector<GrassGround> ground; std::vector<Standing> things; std::vector<RockFoot> feet;
+  std::vector<GrassCorner> corners; UINT tufts = 0, far_ = 0;
+};
+static std::mutex g_lock;
+static std::condition_variable g_more;
+static std::deque<std::unique_ptr<GrassJob>> g_todo, g_done;
+static void Grow(GrassJob& job) {
+  auto& corners = job.corners;
+  const auto& ground = job.ground;
+  const auto& things = job.things;
+  const int cx = job.cx, cz = job.cz;
   corners.clear();
   g_seed = (unsigned)(cx * 7919 + cz * 104729) | 1;
   float rest = 0;
@@ -65,7 +73,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
       if (s + t > 1) { s = 1 - s; t = 1 - t; }
       const float at[3] = { g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };
       const float chance = Chance(), turn = Chance() * 6.2831853f;
-      if (at[1] < Scene_Sea() + 60) continue;
+      if (at[1] < job.sea + 60) continue;
       bool taken = false;
       for (const Standing& t : things) {
         // round inside of the box, with a little room for the blades
@@ -87,7 +95,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
     }
   }
   // where rock and ground meet, and on its upper edge
-  if (const auto* feet = Rock_Feet((unsigned)(cx + 32768) << 16 | (unsigned)(cz + 32768) & 0xFFFF)) for (const RockFoot& r : *feet) {
+  for (const RockFoot& r : job.feet) {
     const int many = r.top ? 3 : Chance() < 0.55f ? 2 : 1;
     for (int i = 0; i < many && corners.size() < 480000; i++) {
       const float out = r.top ? -28 + 40 * Chance() : 22 + 75 * Chance() * Chance(), chance = Chance(), turn = Chance(), kind = Chance(), along = (Chance() - 0.5f) * 26;
@@ -97,14 +105,46 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
       for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(0, (DWORD)(fmodf(turn + card * 0.27f, 1.0f) * 255), (DWORD)(chance * 255), corner + 4 * which), tone });
     }
   }
-  field.tufts = (UINT)corners.size() / 8;
+  job.tufts = (UINT)corners.size() / 8;
   struct Tuft { GrassCorner c[8]; };
   auto* tuft = (Tuft*)corners.data();
   auto own = [](const Tuft& t) { return fmodf((t.c[0].pack >> 8 & 255) / 255.0f * 13.7f, 1.0f); };
-  auto* middle = std::partition(tuft, tuft + field.tufts, [&](const Tuft& t) { return own(t) > 0.52f; });
-  field.far_ = (UINT)(middle - tuft);
+  auto* middle = std::partition(tuft, tuft + job.tufts, [&](const Tuft& t) { return own(t) > 0.52f; });
+  job.far_ = (UINT)(middle - tuft);
+}
+static DWORD WINAPI GrassThread(void*) {
+  for (;;) {
+    std::unique_ptr<GrassJob> job;
+    { std::unique_lock<std::mutex> hold(g_lock); g_more.wait(hold, [] { return !g_todo.empty(); }); job = std::move(g_todo.front()); g_todo.pop_front(); }
+    Grow(*job);
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_done.push_back(std::move(job));
+  }
+}
+// true: there is something to grow
+static bool Plant(Field& field, int cx, int cz) {
+  Watch watch("grass");
+  field.ready = true;
+  auto job = std::make_unique<GrassJob>();
+  job->world = g_world; job->cx = cx; job->cz = cz; job->sea = Scene_Sea();
+  job->key = (unsigned)(cx + 32768) << 16 | (unsigned)(cz + 32768) & 0xFFFF;
+  Scene_Grass(cx, cz, job->ground);
+  if (const auto* feet = Rock_Feet(job->key)) job->feet = *feet;
+  if (job->ground.empty() && job->feet.empty()) { Drop(field.buffer); field.tufts = field.far_ = 0; return false; }
+  if (!job->ground.empty()) Scene_Standing(cx, cz, job->things);
+  { std::lock_guard<std::mutex> hold(g_lock); g_todo.push_back(std::move(job)); }
+  g_more.notify_one();
+  return true;
+}
+// the old grass of the square stays until the new one is there
+static void Upload(IDirect3DDevice9* device, Field& field, const GrassJob& job) {
+  Watch watch("grass upload");
+  Drop(field.buffer);
+  field.tufts = job.tufts;
+  field.far_ = job.far_;
+  const auto& corners = job.corners;
   static const bool test = GetEnvironmentVariableA("ZVISUALS_NAMES", nullptr, 0) > 0;
-  if (test) Log("TEST grass in %d %d: %u triangles, %u things, %u tufts", cx, cz, (unsigned)ground.size(), (unsigned)things.size(), field.tufts);
+  if (test) Log("TEST grass in %d %d: %u triangles, %u things, %u tufts", job.cx, job.cz, (unsigned)job.ground.size(), (unsigned)job.things.size(), field.tufts);
   if (!field.tufts) return;
   const UINT bytes = (UINT)(corners.size() * sizeof(GrassCorner));
   void* to = nullptr;
@@ -125,12 +165,19 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
     if (std::max(abs(x - cx), abs(z - cz)) > 3) { Drop(it->second.buffer); it = g_fields.erase(it); } else ++it;
   }
+  static HANDLE thread = CreateThread(nullptr, 0, GrassThread, nullptr, 0, nullptr);
+  if (!thread) { failed = true; return false; }
+  static bool slow = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+  // one in each picture
+  std::unique_ptr<GrassJob> grown;
+  { std::lock_guard<std::mutex> hold(g_lock); if (!g_done.empty()) { grown = std::move(g_done.front()); g_done.pop_front(); } }
+  if (grown && grown->world == world) { const auto it = g_fields.find(grown->key); if (it != g_fields.end()) Upload(device, it->second, *grown); }
   bool any = false, made = false;
   for (int ring = 0; ring <= 2; ring++) for (int x = cx - ring; x <= cx + ring; x++) for (int z = cz - ring; z <= cz + ring; z++) {
     if (std::max(abs(x - cx), abs(z - cz)) != ring) continue;
     Field& f = g_fields[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     // one new field in each picture
-    if (!f.ready && !made) { Plant(device, f, x, z); made = f.tufts > 0; }
+    if (!f.ready && !made) made = Plant(f, x, z);
     any |= f.buffer != nullptr;
   }
   return any;

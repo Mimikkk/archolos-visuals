@@ -45,6 +45,7 @@ static const BYTE kSides[60] = { 0, 4, 1, 0, 9, 4, 9, 5, 4, 4, 5, 8, 4, 8, 1, 8,
 
 void Litter_Again(unsigned key) { const auto it = g_heaps.find(key); if (it != g_heaps.end()) it->second.ready = false; }
 static void Strew(IDirect3DDevice9* device, Heap& heap, int cx, int cz) {
+  Watch watch("litter");
   heap.ready = true;
   Clear(heap);
   heap.count = heap.triangles = 0;
