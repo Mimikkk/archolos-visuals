@@ -311,7 +311,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   IDirect3DTexture9* picture = nullptr;
   bool heightsNow = false;
   // how far stone, roofs and planks stand out, in cm. Beams are done by the pixel shader: their edges are sharper than any mesh
-  static const float kHigh[6] = { 0, 16.0f, 17.0f, 0, 14.0f, 6.0f };
+  static const float kHigh[6] = { 0, 16.0f, 7.0f, 0, 14.0f, 6.0f };
   for (DWORD s : { 1, 2 }) {
     const DWORD slot = D3DVERTEXTEXTURESAMPLER0 + s;
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(slot, a, D3DTADDRESS_WRAP);
@@ -332,7 +332,8 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
       const RockBatch& b = cell.batches[i];
       UINT count = b.count;
       size_t next = i + 1;
-      if ((b.kind != SHAPE_ROCK) != walls || b.kind == SHAPE_BEAMS) { i = next; continue; }
+      // walls of stone keep the look of the game, as the cliffs do
+      if ((b.kind != SHAPE_ROCK && b.kind != SHAPE_STONE) != walls || b.kind == SHAPE_BEAMS) { i = next; continue; }
       int level = cellAway > 13000 ? kLevels - 1 : kLevels - 2;
       // far squares: everything with the same picture at once
       if (cellAway > 9000) { while (next < cell.batches.size() && cell.batches[next].picture == b.picture) count += cell.batches[next++].count; }

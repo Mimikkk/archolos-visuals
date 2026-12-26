@@ -568,7 +568,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
-  float high = (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 84 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * (kind > 3.5 ? lerp(0.45, 1.25, k.z) : lerp(0.48, 1.30, k.z)) * lerp(0.60, 1.25, patch_) * GrassSet.y * small, wide = high * 0.56;
+  float high = (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 84 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * (kind > 3.5 ? lerp(0.45, 1.25, k.z) : lerp(0.48, 1.30, k.z)) * lerp(0.60, 1.25, patch_) * GrassSet.y * small * (1 - 0.38 * GrassSet.z), wide = high * 0.56;
   float s, co;
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
@@ -599,6 +599,8 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float l = dot(ground, kLight);
   c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
     * lerp(float3(1.09, 0.98, 0.80), float3(0.88, 1.0, 0.94), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
+  // the colony is a poor country with a yellow light: short, dull grass
+  c.rgb = lerp(c.rgb, dot(c.rgb, kLight) * float3(0.98, 1.0, 0.92), 0.48 * GrassSet.z) * (1 - 0.28 * GrassSet.z);
   // plants have a color of their own, and some of them are dying
   if (kind > 3.5) c.rgb *= lerp(float3(0.80, 0.72, 0.74), float3(0.78, 0.60, 0.46), step(0.90, frac(k.z * 5.3))) * lerp(0.78, 1.12, frac(k.z * 3.1));
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
@@ -765,7 +767,7 @@ void VS_Wall(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
   inside = back;
   light = float4(lerp(GrassLight[0].rgb, GrassLight[1].rgb, all.a), 1);
 }
-// Cliffs stay as the game has painted them, PS_ReliefFast colors them like all other ground. Only the surface is no longer flat: what is
+// Cliffs and walls of stone stay as the game has painted them, PS_ReliefFast colors them like all other ground. Only the surface is no longer flat: what is
 // bright in the picture stands out a little, in soft shapes
 void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, float4 n1 : COLOR0, float3 p2 : TEXCOORD2, float2 u2 : TEXCOORD3, float4 n2 : COLOR1, float3 p3 : TEXCOORD4, float2 u3 : TEXCOORD5, float4 n3 : COLOR2, float4 rim : COLOR3, float4 room : COLOR4,
   out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 round_ : TEXCOORD2) {
@@ -791,7 +793,7 @@ void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
 }
 #endif
 
-// A wall of stones: each of them has a round face, its own tone and a shadow on its neighbours, and the mortar lies in the dark
+// Roofs and planks: each piece has a round face, its own tone and a shadow on its neighbours, and the mortar lies in the dark
 float4 PS_Wall(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float3 n : TEXCOORD2, float inside : TEXCOORD3) : COLOR {
   n = normalize(n);
   float2 ux = ddx(uv), uy = ddy(uv);
