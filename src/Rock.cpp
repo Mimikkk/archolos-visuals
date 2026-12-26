@@ -23,7 +23,7 @@ struct RockCorner { float x, y, z, u, v; DWORD turned; };
 struct RockPiece { RockCorner c[3]; DWORD rim, room; };
 // pieces with the same picture. block: a part of the square, for how fine it is drawn
 struct RockBatch { const void* picture; int kind, block; UINT from, count; float low[3], high[3]; bool large; };
-struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
+struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr, * falls = nullptr; UINT fallCount = 0; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
 static std::unordered_map<unsigned, RockCell> g_rock;
 static unsigned g_rockWorld = 0;
 static std::unordered_map<unsigned, std::vector<RockFoot>> g_feet;
@@ -37,7 +37,7 @@ static const float kLongest = 260;
 static const int kRockCells = 10;
 
 void Rock_Drop() {
-  for (auto& c : g_rock) Drop(c.second.pieces);
+  for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); }
   g_rock.clear();
   for (auto& p : g_patterns) { Drop(p.points); Drop(p.corners); }
   Drop(g_rockLayout);
@@ -76,12 +76,12 @@ static DWORD PackTurned(const float n[3], float light) {
 }
 
 // Building a square takes up to 40 ms. The game only copies the polygons, another thread builds, and the game takes what is ready
-struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; std::vector<RockFoot> feet; float low[3], high[3]; };
+struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; std::vector<RockFoot> feet; std::vector<float> falls; float low[3], high[3]; };
 static void BuildRock(RockJob& cell) {
   const int cx = cell.x, cz = cell.z;
   static std::vector<RockTriangle> from, todo;
   static std::vector<float> obstacles, water;
-  Scene_Rock(cell.from, from, obstacles, water, cell.feet);
+  Scene_Rock(cell.from, from, obstacles, water, cell.feet, cell.falls);
   if (from.empty()) return;
   static std::unordered_map<unsigned long long, std::vector<float>> boxes;
   boxes.clear();
@@ -202,11 +202,11 @@ static DWORD WINAPI RockThread(void*) {
 bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   const unsigned world = Scene_World();
   if (!world || !MakePatterns(device)) return false;
-  if (world != g_rockWorld) { for (auto& c : g_rock) Drop(c.second.pieces); g_rock.clear(); g_feet.clear(); g_rockWorld = world; }
+  if (world != g_rockWorld) { for (auto& c : g_rock) { Drop(c.second.pieces); Drop(c.second.falls); } g_rock.clear(); g_feet.clear(); g_rockWorld = world; }
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   for (auto it = g_rock.begin(); it != g_rock.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); Drop(it->second.falls); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
   }
   static HANDLE thread = CreateThread(nullptr, 0, RockThread, nullptr, 0, nullptr);
   if (!thread) return false;
@@ -216,7 +216,16 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
     std::unique_ptr<RockJob> job;
     { std::lock_guard<std::mutex> hold(g_lock); if (g_done.empty()) break; job = std::move(g_done.front()); g_done.pop_front(); }
     const auto cell = g_rock.find(job->key);
-    if (job->world != world || cell == g_rock.end() || job->pieces.empty()) continue;
+    if (job->world != world || cell == g_rock.end()) continue;
+    if (!job->falls.empty()) {
+      RockCell& w = cell->second;
+      const UINT size = (UINT)(job->falls.size() * sizeof(float));
+      void* into = nullptr;
+      Drop(w.falls);
+      if (SUCCEEDED(device->CreateVertexBuffer(size, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &w.falls, nullptr)) && SUCCEEDED(w.falls->Lock(0, size, &into, 0))) { memcpy(into, job->falls.data(), size); w.falls->Unlock(); w.fallCount = (UINT)job->falls.size() / 15; }
+      else Drop(w.falls);
+    }
+    if (job->pieces.empty()) continue;
     // only near squares have grass and stones, and a square that is new gets its feet from here
     if (!job->feet.empty()) { g_feet[job->key] = std::move(job->feet); Grass_Again(job->key); Litter_Again(job->key); }
     const UINT bytes = (UINT)(job->pieces.size() * sizeof(RockPiece));
@@ -302,13 +311,15 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   UINT pieces = 0, triangles = 0, calls = 0, lost = 0;
   const void* last = nullptr;
   IDirect3DTexture9* picture = nullptr;
-  // heights of 6 cm, 5.5 for beams, roofs, 2.5 for planks
-  static const float kHigh[6] = { 0, 0, 6.0f, 5.5f, 5.0f, 2.5f };
+  // how far stone, roofs and planks stand out, in cm. Beams are done by the pixel shader: their edges are sharper than any mesh
+  static const float kHigh[6] = { 0, 0, 15.0f, 0, 14.0f, 4.5f };
   for (DWORD s : { 1, 2 }) {
     const DWORD slot = D3DVERTEXTEXTURESAMPLER0 + s;
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(slot, a, D3DTADDRESS_WRAP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) device->SetSamplerState(slot, a, D3DTEXF_LINEAR);
   }
+  // ZVISUALS_HIGH: for tests, walls stand out so many times as far
+  static const float more = [] { char v[8] = {}; return GetEnvironmentVariableA("ZVISUALS_HIGH", v, sizeof(v)) > 0 ? (float)atof(v) : 1.0f; }();
   for (const bool walls : { false, true }) {
   if (walls) { device->SetVertexShader(wallVs); device->SetPixelShader(wallPs); last = nullptr; Post_WallLight(place); }
   for (auto& c : g_rock) {
@@ -320,7 +331,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
       const RockBatch& b = cell.batches[i];
       UINT count = b.count;
       size_t next = i + 1;
-      if ((b.kind != SHAPE_ROCK) != walls) { i = next; continue; }
+      if ((b.kind != SHAPE_ROCK) != walls || b.kind == SHAPE_BEAMS) { i = next; continue; }
       int level = cellAway > 13000 ? kLevels - 1 : kLevels - 2;
       // far squares: everything with the same picture at once
       if (cellAway > 9000) { while (next < cell.batches.size() && cell.batches[next].picture == b.picture) count += cell.batches[next++].count; }
@@ -335,7 +346,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
         if (walls && picture) {
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 1, heights);
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 2, picture);
-          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] : 0.0f, b.kind == SHAPE_BEAMS ? 1.0f : 0.0f, size, 0 };
+          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] * more : 0.0f, b.kind == SHAPE_BEAMS ? 1.0f : 0.0f, size, 0 };
           device->SetVertexShaderConstantF(76, wall, 1);
         } }
       if (!picture) { lost += count; continue; }
@@ -360,6 +371,37 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
     for (auto& c : g_rock) for (auto& b : c.second.batches) bytes += b.count * sizeof(RockPiece);
     Log("TEST rock: %u pieces, %u triangles, %u calls, %u KB, %u without a picture, %d squares, slowest %.1f ms", pieces, triangles, calls, (unsigned)(bytes / 1024), lost, g_built, g_builtTime);
   }
+}
+
+bool Falls_Any() { for (auto& c : g_rock) if (c.second.falls) return true; return false; }
+void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height) {
+  static IDirect3DVertexDeclaration9* layout = nullptr;
+  static IDirect3DDevice9* owner = nullptr;
+  if (owner != device) { layout = nullptr; owner = device; }
+  const D3DVERTEXELEMENT9 elements[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
+  if (!layout && FAILED(device->CreateVertexDeclaration(elements, &layout))) return;
+  device->SetVertexDeclaration(layout);
+  device->SetVertexShader(vs);
+  device->SetPixelShader(ps);
+  device->SetVertexShaderConstantF(3, &eye.nearest, 1);
+  device->SetVertexShaderConstantF(33, place.world[0], 8);
+  const float set[4] = { 2 * eye.halfHeight / height, 1, 0, 0 };
+  float light[2][4] = {};
+  Scene_Light(light[0], light[1]);
+  device->SetPixelShaderConstantF(75, set, 1);
+  device->SetPixelShaderConstantF(84, light[0], 2);
+  device->SetTexture(9, noise);
+  for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(9, a, D3DTADDRESS_WRAP);
+  for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) device->SetSamplerState(9, a, D3DTEXF_LINEAR);
+  device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+  device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+  device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+  // the light of the shaders lies on the water and not on the rock behind it
+  for (auto& c : g_rock) if (c.second.falls) {
+    device->SetStreamSource(0, c.second.falls, 0, 20);
+    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, c.second.fallCount);
+  }
+  device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
 }
 
 } // namespace ENGINE

@@ -392,6 +392,15 @@ static void DrawWater(zCRnd_D3D* renderer, void* edx, const View& eye, const Sun
     return (swamps[texture] = name.ToChar() && strstr(name.ToChar(), "SWAMP")) ? 1 : 2;
   };
   auto isWater = [&](zCRndAlphaSortObject* o) { return kind(o) != 0; };
+  // water that falls has been drawn already, better than the game does it
+  if (Post_HasRock() && Falls_Any() && drawn == 0) {
+    int gone = 0;
+    for (int i = 0; i < MAXBUCKETS; i++) for (zCRndAlphaSortObject** o = &bucket[i]; *o;) {
+      if (*(void***)*o == kWorldPoly && ((WorldPoly*)*o)->poly && Scene_IsFall(((WorldPoly*)*o)->poly)) { *o = (*o)->nextSortObject; gone++; }
+      else o = &(*o)->nextSortObject;
+    }
+    waiting -= gone;
+  }
   int water = 0;
   for (auto* o : bucket) for (; o; o = o->nextSortObject) water += isWater(o);
   if (TestHour() >= 0 && g_testFrame % 150 == 140) {

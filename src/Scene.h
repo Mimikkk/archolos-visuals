@@ -36,7 +36,7 @@ namespace ENGINE {
   enum { SHAPE_NONE, SHAPE_ROCK, SHAPE_STONE, SHAPE_BEAMS, SHAPE_ROOF, SHAPE_PLANKS };
   // A square of the world and those around it, copied, so that another thread can work on it while the game does what it wants
   struct RockSource {
-    struct Polygon { const void* picture; int first, count; float n[3], area; int kind; bool water; };
+    struct Polygon { const void* picture; int first, count; float n[3], area; int kind; bool water, fall, mine; };
     std::vector<Polygon> polygons;
     std::vector<RockPoint> points;
     // so many of the polygons, the first ones, belong to the square itself
@@ -45,11 +45,14 @@ namespace ENGINE {
   // where a rock comes out of the ground, or its upper edge (top): a place every 25 cm, the direction out of the rock, the light there
   struct RockFoot { float at[3], out[2], light; bool top; };
   // false: there is no rock
+  // falls: triangles of water that falls. Place, how far below the edge, how far above the foot
   bool Scene_CopyRock(int x, int z, RockSource& out);
   // rock as triangles, and places on what it must not grow into: water, bridges, houses. Three numbers each
-  void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet);
+  void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet, std::vector<float>& falls);
   // is this polygon (zCPolygon) drawn once more with a shape
   int Scene_Shape(void* polygon);
+  // is this water that falls
+  bool Scene_IsFall(void* polygon);
   // who treads on it: the nearest people and animals, place and radius. Returns how many
   // speed: 0 = stands, 1 = runs
   int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);

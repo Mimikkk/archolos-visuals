@@ -144,8 +144,8 @@ static Growth Dense(zCMaterial* m) {
   bool forest = false;
   if (text) {
     if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "GRAS") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
-    else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) { dense = 0.5f; forest = true; }
-    if (strstr(text, "TRANS")) dense *= 0.5f;
+    else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) { dense = 0.72f; forest = true; }
+    if (strstr(text, "TRANS")) dense *= 0.75f;
     if (strstr(text, "ROOF") || strstr(text, "WALL") || strstr(text, "PATH")) dense = 0;
     // Gothic I calls its paths over grass like that: ..ODPA for the path itself
     if (strstr(text, "ODPA")) dense = 0;
@@ -261,6 +261,18 @@ static int WallOf(zCMaterial* m) {
   else if (has({ "WOODEN_WALL", "HOLZWAND", "FARM_WALL", "PLANKWALL" })) kind = SHAPE_PLANKS;
   return known[texture] = kind;
 }
+bool Scene_IsFall(void* polygon) {
+  auto* p = (zCPolygon*)polygon;
+  if (!p->material || !p->material->texture || fabsf(p->polyPlane.normal[1]) > 0.8f) return false;
+  static std::unordered_map<zCTexture*, bool> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  const auto it = known.find(p->material->texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = p->material->texture->GetObjectName();
+  const char* text = name.ToChar();
+  return known[p->material->texture] = text && strstr(text, "WFALL") && !strstr(text, "SURFACE");
+}
 int Scene_Shape(void* polygon) {
   auto* p = (zCPolygon*)polygon;
   return p->lightmap || !p->feature ? SHAPE_NONE : IsRock(p->material) ? SHAPE_ROCK : WallOf(p->material);
@@ -272,25 +284,28 @@ bool Scene_CopyRock(int x, int z, RockSource& out) {
   const auto cell = g_cells.find(Key(x, z));
   if (cell == g_cells.end()) return false;
   bool any = false;
-  for (zCPolygon* p : cell->second) if (Scene_Shape(p)) { any = true; break; }
+  for (zCPolygon* p : cell->second) if (Scene_Shape(p) || Scene_IsFall(p)) { any = true; break; }
   if (!any) return false;
+  bool mine = true;
   auto copy = [&](zCPolygon* p, bool water) {
     if (p->polyNumVert < 3) return;
     const int kind = Scene_Shape(p);
     const bool holes = HasHoles(p->material);
     if (!water && holes && p->material->texture) { const zSTRING name = p->material->texture->GetObjectName(); water = name.ToChar() && strstr(name.ToChar(), "WFALL"); }
     if (holes && !water) return;
-    RockSource::Polygon q{ p->material->texture, (int)out.points.size(), p->polyNumVert, { p->polyPlane.normal[0], p->polyPlane.normal[1], p->polyPlane.normal[2] }, kind ? p->GetArea() : 0, kind, water };
+    RockSource::Polygon q{ p->material->texture, (int)out.points.size(), p->polyNumVert, { p->polyPlane.normal[0], p->polyPlane.normal[1], p->polyPlane.normal[2] }, kind ? p->GetArea() : 0, kind, water, Scene_IsFall(p), false };
     for (int i = 0; i < p->polyNumVert; i++) {
       RockPoint r{};
       for (int c = 0; c < 3; c++) r.at[c] = p->vertex[i]->position[c];
       if (p->feature) { r.u = p->feature[i]->texu; r.v = p->feature[i]->texv; r.light = p->feature[i]->lightStat.r / 255.0f; }
       out.points.push_back(r);
     }
+    q.mine = mine;
     out.polygons.push_back(q);
   };
   for (zCPolygon* p : cell->second) copy(p, false);
   out.own = (int)out.polygons.size();
+  mine = false;
   for (int i = x - 1; i <= x + 1; i++) for (int j = z - 1; j <= z + 1; j++) {
     const auto c = g_cells.find(Key(i, j)), w = g_waters.find(Key(i, j));
     if (c != g_cells.end() && (i != x || j != z)) for (zCPolygon* p : c->second) copy(p, false);
@@ -436,13 +451,21 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
     for (int i = 0; i < count; i++) { t.p[0] = points[i]; t.p[1] = points[(i + 1) % count]; t.p[2] = m; t.edge[0] = edges[i]; t.edge[1] = t.edge[2] = 0; out.push_back(t); }
   }
 }
-void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet) {
+void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet, std::vector<float>& falls) {
   out.clear();
   obstacles.clear();
   water.clear();
   feet.clear();
+  falls.clear();
   Shapes(from, out, false, feet);
   Shapes(from, out, true, feet);
+  // Water that falls in this square. Its edge and its foot are where the highest and the lowest corner are, among those that are near
+  for (const auto& p : from.polygons) if (p.fall && p.mine) {
+    float high = -1e9f, low = 1e9f;
+    const Vec m = At(from.points[p.first]);
+    for (const auto& q : from.polygons) if (q.fall) for (int i = 0; i < q.count; i++) { const Vec v = At(from.points[q.first + i]); if ((v.x - m.x) * (v.x - m.x) + (v.z - m.z) * (v.z - m.z) < 900.0f * 900.0f) { high = std::max(high, v.y); low = std::min(low, v.y); } }
+    for (int i = 2; i < p.count; i++) for (int k : { 0, i - 1, i }) { const Vec v = At(from.points[p.first + k]); for (float c : { v.x, v.y, v.z, high - v.y, v.y - low }) falls.push_back(c); }
+  }
   // what must stay free
   for (const auto& p : from.polygons) {
     // ground may lie in front of a wall

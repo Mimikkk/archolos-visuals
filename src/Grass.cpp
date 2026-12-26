@@ -78,7 +78,7 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
       // Plants stand in groups. 4 = fern, 5 = broad leaves, 6 = flowers, 7 = nettles
       const float group = 0.5f + 0.5f * sinf(at[0] / 310 + 2.1f * sinf(at[2] / 430)) * sinf(at[2] / 270 + 1.7f * sinf(at[0] / 520 + 1)), special = Chance();
       int which = g.forest ? (kind < 0.72f ? 2 : 0) : kind < 0.74f ? 0 : kind < 0.93f ? 1 : 3;
-      if (special < 0.02f + 0.16f * group * group * group) which = g.forest ? (kind < 0.55f ? 4 : kind < 0.85f ? 5 : 7) : kind < 0.55f ? 6 : kind < 0.85f ? 5 : 7;
+      if (special < 0.012f + 0.10f * group * group * group) which = g.forest ? (kind < 0.42f ? 4 : kind < 0.85f ? 5 : 7) : kind < 0.55f ? 6 : kind < 0.85f ? 5 : 7;
       const DWORD tone = D3DCOLOR_COLORVALUE(g.color[0], g.color[1], g.color[2], std::clamp(light, 0.0f, 1.0f));
       for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) {
         const DWORD way = (DWORD)(fmodf(turn / 6.2831853f + card * 0.27f, 1.0f) * 255);

@@ -79,6 +79,7 @@ namespace ENGINE {
   // covered: Rock.cpp draws something in front of them
   void Post_Picture(const void* picture, bool covered, bool turned);
   bool Post_HasRock();
+  bool Falls_Any();
   // The plant that is drawn next. at: its root in the world and its height, 0 = leaves of the world itself. how far its leaves move, tree or
   // not, 1 = light shines through. nullptr = no plant
   void Post_Plant(const float at[4], float much, bool tree);

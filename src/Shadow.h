@@ -30,6 +30,9 @@ namespace ENGINE {
   bool Rock_Near(IDirect3DDevice9* device, const Place& place);
   void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DVertexShader9* wallVs, IDirect3DPixelShader9* wallPs, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height);
   void Rock_Drop();
+  // water that falls, instead of that of the game
+  bool Falls_Any();
+  void Falls_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, int height);
   // the feet of the rocks in a square, nullptr = none are known. When they are, grass and stones have to be made again
   const std::vector<RockFoot>* Rock_Feet(unsigned key);
   void Grass_Again(unsigned key);
