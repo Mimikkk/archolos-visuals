@@ -2,7 +2,8 @@
 
 Also on [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194).
 
-Union plugin for *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* and *Gothic I*: nights in which something can be seen, and a clearer and nicer picture.
+Union plugin for *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* and *Gothic I*: nights in which something can be seen, shadows of the sun,
+better water and clouds, grass, wind, and ground and walls with depth.
 
 **F8 switches everything off and on**, to compare.
 
@@ -21,6 +22,15 @@ wrong engine does nothing.
 To uninstall, delete the file. Saves do not change.
 
 The first start takes some seconds longer: the shaders are built once and kept in `System\zVisuals.cache`.
+
+## Not released yet
+
+The code here is newer than version 0.9.0. The next version brings:
+- Cliffs, walls and roofs whose surface is no longer flat (`RockShape`)
+- Wind that moves branches and leaves one by one. Bushes give way to people
+- Ferns, flowers, broad leaves and nettles in the grass, rubble at the foot of rocks
+- Waterfalls with streaks and foam
+- Mountains that can still be seen in the haze, and haze that is less blue
 
 ## Settings
 
@@ -60,7 +70,7 @@ The first start takes some seconds longer: the shaders are built once and kept i
 | `Exposure` | The eye gets used to dark and bright places |
 | `SmoothOverTime` | Smooths edges with the pictures before (temporal anti-aliasing). Fine lines stop flickering |
 | `SurfaceDetail` | Fine grain of stone, wood, soil and sand, seen from close by |
-| `RockShape` | Cliffs keep the look of the game, but their surface is no longer flat: it follows their picture by a few centimeters. Walls, roofs and planks stand out as well |
+| `RockShape` | (not in 0.9.0) Cliffs keep the look of the game, but their surface is no longer flat: it follows their picture by a few centimeters. Walls, roofs and planks stand out as well |
 | `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there. Ferns, flowers, broad leaves and nettles stand between it |
 | `GroundCover` | Small stones and leaves on the ground, rubble at the foot of rocks, and leaves that fall in forests |
 | `Shader` | 0 = only the light of the night |
@@ -79,7 +89,7 @@ The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Sh
 MSAA can be off, x2, x4 or x8. With x4 and more the test PC did not always reach 60 pictures per second.
 
 Tested on one PC only (RTX 3060 Laptop, 1920 x 1080, GLegacyAltRenderer with DXVK 1.10.3, MSAA x2). In Archolos, without a limit for the
-frame rate, the effects took 0.9 to 4.0 ms of each picture in three places (a bridge, a forest, the harbour). Gothic I and II have not been
+frame rate, the effects of 0.9.0 took 0.9 to 4.0 ms of each picture in three places (a bridge, a forest, the harbour). Gothic I and II have not been
 measured. In the first seconds after a load the maps for shadows and relief are made, and pictures can take longer.
 
 Most of the work was done with Archolos. In Gothic I and II it was tested with loads, saves, changes of the world and pictures of a few places,
