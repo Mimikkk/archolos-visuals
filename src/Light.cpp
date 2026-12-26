@@ -456,7 +456,13 @@ Place PlaceNow(zCCamera& camera) {
 
   // somebody talks to the player
   auto& info = oCInformationManager::GetInformationManager();
-  const bool talks = !info.HasFinished() && info.Npc && player;
+  bool talks = !info.HasFinished() && info.Npc && player;
+  if (talks) {
+    // only when they can be seen: some talks show something else
+    const zVEC3 p = info.Npc->GetPositionWorld();
+    const float x = m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3], z = m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3];
+    talks = z > 40 && z < 1500 && fabsf(x) < z * 1.2f + 40;
+  }
   static float distance = 0;
   if (talks) {
     float far_ = 0;

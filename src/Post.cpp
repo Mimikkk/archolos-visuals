@@ -992,7 +992,7 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     // a jump of the camera is a new view
     float far_ = 0, turned = 0;
     for (int i = 0; i < 3; i++) { far_ += (place.world[i][3] - g_earlier[i][3]) * (place.world[i][3] - g_earlier[i][3]); turned += place.world[i][2] * g_earlier[i][2]; }
-    const bool go = g_steadyFull && far_ < 400.0f * 400.0f && turned > 0.5f;
+    const bool go = g_steadyFull && far_ < 150.0f * 150.0f && turned > 0.90f;
     numbers[3][0] = g_move[0] * 0.5f;
     numbers[3][1] = -g_move[1] * 0.5f;
     numbers[3][2] = go ? 0.90f * std::min(g_set.steady, 1.07f) : 0;

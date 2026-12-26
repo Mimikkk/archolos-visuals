@@ -348,7 +348,7 @@ float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
   // something else was there before
   float same = saturate(1.25 - abs(there.a - min(p.z, 60000)) / (min(p.z, 60000) * 0.06 + 25));
   float move = length((was - t) / Pixel.xy);
-  float stay = Steady.z * lerp(0.60, 1, same) * lerp(1, 0.80, saturate(move / 20)) * lerp(1, 0.93, saturate(most - 1));
+  float stay = Steady.z * lerp(lerp(0.25, 0.60, max(plants, 1 - saturate(move / 6))), 1, same) * lerp(1, 0.80, saturate(move / 20)) * lerp(1, 0.55, saturate((move - 30) / 90)) * lerp(1, 0.93, saturate(most - 1));
   // bright single pixels must not win
   float a = stay / (1 + old.x), b = (1 - stay) / (1 + m.x);
   return float4(max(FromYcc((old * a + m * b) / (a + b)), 0), keep.a);
@@ -1510,7 +1510,11 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   }
   // by day the glow drowns in the light. In rain there is more to shine on
   float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;
-  return float4(sum * 9.5 * Inside.y * (1 - 0.95 * day) * (1 + 0.5 * Clouds.y) + beams, saturate(heat));
+  sum *= 9.5 * Inside.y * (1 - 0.95 * day) * (1 + 0.5 * Clouds.y);
+  // close to a fire it must not become a wall of light, and a faint yellow would look olive
+  float all_ = dot(sum, kLight);
+  sum *= lerp(1, float3(1.12, 0.84, 0.80), saturate((sum.r - sum.b * 2) / max(sum.r, 0.0001))) / (1 + 3.5 * all_);
+  return float4(sum + beams, saturate(heat));
 }
 
 // How bright the picture is: the mean of the logarithm, as the eye does it. The sky counts less, the middle more. Pixel.z: how much of the
