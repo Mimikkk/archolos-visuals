@@ -674,9 +674,33 @@ static void BindNoise() {
   for (auto s : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(9, s, D3DTEXF_LINEAR);
   g_device->SetSamplerState(9, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
 }
+// Before everything else: for the light of the shaders it is a part of the world
+static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
+  if (g_set.grass <= 0 || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
+  IDirect3DSurface9* depth = nullptr;
+  g_device->GetDepthStencilSurface(&depth);
+  const bool ours = IsOurDepth(depth);
+  Drop(depth);
+  IDirect3DStateBlock9* before = nullptr;
+  if (!ours || !Grass_Near(g_device, place) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  const bool began = SUCCEEDED(Hook_BeginScene(g_device));
+  const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, D3DCMP_LESSEQUAL }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
+    { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
+  for (auto& s : states) g_device->SetRenderState((D3DRENDERSTATETYPE)s[0], s[1]);
+  g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+  g_device->SetPixelShaderConstantF(5, &sun.x, 3);
+  g_device->SetPixelShaderConstantF(33, place.world[0], 8);
+  Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
+  if (began) g_device->EndScene();
+  before->Apply();
+  Drop(before);
+}
+
 void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place& place) {
   if (!Ready() || (g_set.corners <= 0 && g_set.sky <= 0 && sun.air <= 0 && g_set.lamps <= 0 && g_set.bounce <= 0 && place.weather[0] <= 0 && place.weather[1] <= 0 && place.clouds[0] <= 0 && g_set.sunShadows <= 0)) return;
   Profile_Mark("world");
+  DrawGrass(eye, sun, place);
+  Profile_Mark("grass");
   Session s(eye, sun, place);
   if (!s.ready || !s.deep) return;
   Profile_Mark("session");
@@ -751,27 +775,6 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   memcpy(g_sunNumbers, numbers, sizeof(numbers));
   g_sunMap = numbers[6][0] > 0 ? maps.nearMap : nullptr;
   g_sunMapFar = numbers[6][0] > 0 ? maps.farMap : nullptr;
-  // grass last: it takes the finished color of the ground
-  if (g_set.grass > 0 && place.rain[3] > 0.02f && !Post_ShowShade() && Grass_Near(g_device, place)) {
-    PassTo(GROUND, g_copy, g_ground);
-    IDirect3DSurface9* to = nullptr;
-    g_bottom->GetSurfaceLevel(0, &to);
-    g_device->StretchRect(s.target, nullptr, to, nullptr, D3DTEXF_NONE);
-    Drop(to);
-    g_device->SetTexture(2, nullptr);
-    g_device->SetTexture(4, g_ground);
-    g_device->SetTexture(5, g_bottom);
-    g_device->SetRenderTarget(0, s.target);
-    g_device->SetViewport(&s.view);
-    g_device->SetDepthStencilSurface(g_manySamples ? g_manySamples : g_depthSurface);
-    g_device->SetRenderState(D3DRS_ZENABLE, TRUE);
-    g_device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
-    g_device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-    Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.5f) * place.rain[3]);
-    g_device->SetRenderState(D3DRS_ZENABLE, FALSE);
-    g_device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-    g_device->SetDepthStencilSurface(nullptr);
-  }
   if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 

@@ -117,40 +117,71 @@ void Scene_Cell(int x, int z, std::vector<ScenePoint>& out) {
 }
 
 // how much grass grows on a texture
-static float Dense(zCMaterial* m) {
-  static std::unordered_map<zCTexture*, float> known;
+struct Growth { float dense = 0; bool forest = false; };
+static Growth Dense(zCMaterial* m) {
+  static std::unordered_map<zCTexture*, Growth> known;
   static unsigned world = 0;
   if (world != Scene_World()) { world = Scene_World(); known.clear(); }
   zCTexture* texture = m ? m->texture : nullptr;
-  if (!texture || texture->hasAlpha) return 0;
+  if (!texture || texture->hasAlpha) return {};
   const auto it = known.find(texture);
   if (it != known.end()) return it->second;
   const zSTRING name = texture->GetObjectName();
   const char* text = name.ToChar();
   float dense = 0;
+  bool forest = false;
   if (text) {
-    if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
-    else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) dense = 0.5f;
+    if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "GRAS_") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
+    else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) { dense = 0.5f; forest = true; }
     if (strstr(text, "TRANS")) dense *= 0.5f;
     if (strstr(text, "ROOF") || strstr(text, "WALL") || strstr(text, "PATH")) dense = 0;
   }
-  known[texture] = dense;
-  return dense;
+  return known[texture] = { dense, forest };
 }
 void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
   out.clear();
   const auto cell = g_cells.find(Key(x, z));
   if (cell == g_cells.end()) return;
   for (zCPolygon* p : cell->second) {
-    const float dense = fabsf(p->polyPlane.normal[1]) > 0.72f && !p->flags.sectorPoly ? Dense(p->material) : 0;
-    if (dense <= 0) continue;
+    const Growth grows = fabsf(p->polyPlane.normal[1]) > 0.72f && !p->flags.sectorPoly ? Dense(p->material) : Growth{};
+    if (grows.dense <= 0) continue;
+    const zCOLOR color = p->material->color;
     for (int i = 2; i < p->polyNumVert; i++) {
-      GrassGround g{ {}, dense };
+      GrassGround g{ {}, grows.dense, grows.forest, { 1, 1, 1 }, { color.r / 255.0f, color.g / 255.0f, color.b / 255.0f } };
       int n = 0;
-      for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; n++; }
+      for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; if (p->feature && p->feature[k]) g.light[n] = p->feature[k]->lightStat.r / 255.0f; n++; }
       out.push_back(g);
     }
   }
+}
+
+int Scene_Feet(const float eye[3], float out[8][4]) {
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return 0;
+  struct Foot { float way, x, y, z, wide; };
+  static std::vector<Foot> all;
+  all.clear();
+  int guard = 0;
+  for (auto* l = ogame->GetGameWorld()->voblist_npcs->GetNextInList(); l && guard < 4000; l = l->GetNextInList(), guard++) {
+    oCNpc* n = l->GetData();
+    if (!n || !n->homeWorld) continue;
+    const zTBBox3D& b = n->bbox3D;
+    const float x = (b.mins[0] + b.maxs[0]) / 2, z = (b.mins[2] + b.maxs[2]) / 2, dx = x - eye[0], dz = z - eye[2], way = dx * dx + dz * dz;
+    if (way < 2200.0f * 2200.0f) all.push_back({ way, x, b.mins[1], z, std::clamp(std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.55f, 40.0f, 170.0f) });
+  }
+  std::sort(all.begin(), all.end(), [](const Foot& a, const Foot& b) { return a.way < b.way; });
+  const int count = std::min((int)all.size(), 8);
+  for (int i = 0; i < count; i++) { out[i][0] = all[i].x; out[i][1] = all[i].y; out[i][2] = all[i].z; out[i][3] = all[i].wide; }
+  return count;
+}
+
+void Scene_Light(float dark[3], float bright[3]) {
+  for (int i = 0; i < 3; i++) { dark[i] = 0.1f; bright[i] = 0.6f; }
+  zCWorld* world = ogame ? ogame->GetGameWorld() : nullptr;
+  auto* sky = world && world->activeSkyControler ? zDYNAMIC_CAST<zCSkyControler_Outdoor>(world->activeSkyControler) : nullptr;
+  if (!sky) return;
+  const zCOLOR& a = sky->polyLightCLUT[0], & b = sky->polyLightCLUT[255];
+  dark[0] = a.r / 255.0f; dark[1] = a.g / 255.0f; dark[2] = a.b / 255.0f;
+  bright[0] = b.r / 255.0f; bright[1] = b.g / 255.0f; bright[2] = b.b / 255.0f;
 }
 
 void Scene_Forest(int x, int z, std::vector<ForestSpot>& out) {

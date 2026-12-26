@@ -14,7 +14,7 @@ add_subdirectory(deps/union-api)
 add_subdirectory(deps/gothic-api)
 
 add_library(zVisuals SHARED src/Plugin.cpp src/Light.cpp src/Post.cpp src/Post11.cpp src/Scene.cpp src/Shadow.cpp src/Grass.cpp src/Profile.cpp src/Sparks.cpp src/zVisuals.rc)
-set_property(SOURCE src/zVisuals.rc PROPERTY OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/Shader.hlsl)
+set_property(SOURCE src/zVisuals.rc PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/Shader.hlsl;${CMAKE_CURRENT_SOURCE_DIR}/art/grass.dxt")
 target_link_libraries(zVisuals PRIVATE gothic_api union_api_lib)
 target_compile_options(zVisuals PRIVATE /bigobj /W3 /wd4005 /wd4996 /utf-8)
 target_compile_definitions(zVisuals PRIVATE _CRT_SECURE_NO_WARNINGS)

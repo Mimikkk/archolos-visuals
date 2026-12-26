@@ -456,56 +456,61 @@ float4 PS_Shadow(float3 t : TEXCOORD0) : COLOR {
   return 0;
 }
 
-// Grass: a card for each tuft, turned to nowhere in particular. x: how far it reaches, y: how high it is
+// Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
-void VS_Grass(float4 root : POSITION, float4 k : TEXCOORD0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float3 u : TEXCOORD1) {
+// people and animals: place, radius
+float4 Feet[8] : register(c70);
+// the light of this hour where the world has none and where it has all
+float4 GrassLight[2] : register(c78);
+void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
-  float away = length(root.xyz - eye), small = saturate((1 - away / GrassSet.x) * 2.2);
+  // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
+  float code = floor(pack.b * 255 + 0.5), kind = floor(code / 4), corner = code - kind * 4, angle = pack.r * 6.2831853;
+  float3 k = float3(corner < 1.5 ? -1 : 1, corner > 0.5 && corner < 2.5 ? 1 : 0, pack.g);
+  float chance = frac(k.z * 13.7);
+  // the farther, the fewer: each tuft has its own distance where it sinks into the ground
+  float away = length(root.xyz - eye), small = saturate((1 - away / (GrassSet.x * (0.40 + 0.60 * chance))) * 4);
   // meadows are not even: high here, low there
-  float2 q = root.xz / 420;
+  float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
-  float high = lerp(13, 34, k.z * k.z) * lerp(0.55, 1.25, patch_) * GrassSet.y * small, wide = lerp(13, 21, frac(k.z * 7.3));
-  float s, c;
-  sincos(k.w, s, c);
-  float3 w = root.xyz + float3(c, 0, s) * k.x * wide * small;
-  // the wind runs over it in waves
-  float wave = sin(Above.w * 1.7 + root.x / 210 + root.z / 330) * 0.6 + sin(Above.w * 3.9 + root.x / 90 + k.z * 6) * 0.25;
-  w.xz += (float2(0.8, 0.5) * (wave * 0.34 + 0.16) * (1 + 1.2 * Clouds.y) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.5) * high * k.y;
-  w.y += high * k.y - 2;
-  float3 p = FromWorld(w - eye), r = FromWorld(root.xyz - eye);
+  float high = (kind == 1 ? 78 : kind == 2 ? 56 : kind == 3 ? 60 : 62) * lerp(0.60, 1.15, k.z) * lerp(0.62, 1.12, patch_) * GrassSet.y * small, wide = high * 0.56;
+  float s, co;
+  sincos(angle, s, co);
+  float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
+  // the wind runs over it in waves, and gusts come and go
+  float gust = 0.55 + 0.45 * sin(Above.w * 0.37 + root.x / 2100 + root.z / 1700);
+  float wave = (sin(Above.w * 1.7 + root.x / 210 + root.z / 330) * 0.6 + sin(Above.w * 3.9 + root.x / 90 + k.z * 6) * 0.22) * gust;
+  float2 lean = float2(0.8, 0.5) * (wave * 0.22 + 0.10) * (1 + 1.4 * Clouds.y) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
+  // whoever walks through it treads it down and to the side
+  float flat_ = 0;
+  for (int i = 0; i < 8; i++) {
+    float2 d = root.xz - Feet[i].xz;
+    float l = length(d), near = Feet[i].w > 1 ? saturate(1 - l / Feet[i].w) * step(abs(root.y - Feet[i].y), 120) : 0;
+    lean += d / max(l, 1) * near * 1.1;
+    flat_ = max(flat_, near);
+  }
+  high *= 1 - 0.55 * flat_;
+  w.xz += lean * high * k.y * k.y;
+  w.y += high * k.y * (1 - 0.18 * dot(lean, lean)) - 2;
+  float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
-  o = float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
-  // its root on the screen: that is where the color is
-  float rz = max(r.z, 1);
-  t = float4(k.x * 0.5 + 0.5, k.y, clamp(r.x / (rz * View.z) * 0.5 + 0.5, 0.004, 0.996), clamp(0.5 - r.y / (rz * View.w) * 0.5, 0.004, 0.996));
-  u = float3(r.z, k.z, small);
+  // one that has sunk is not drawn
+  o = small <= 0 || p.z < 5 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  t = float4((kind + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, 1 - k.y * 0.985, k.y, p.z);
+  // the tone of the ground, not its darkness: a picture of grass is dark because it shows the shade between the blades
+  float3 ground = max(tone.rgb, 0.02);
+  float l = dot(ground, kLight);
+  c.rgb = pow(ground / l, 0.75) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7));
+  c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 }
-float4 PS_Grass(float4 t : TEXCOORD0, float3 u : TEXCOORD1) : COLOR {
-  // seven blades on a card, each with its own height and bend
-  float cover = 0, x = t.x * 7, up = t.y;
-  for (int i = -1; i <= 1; i++) {
-    float b = floor(x) + i;
-    float h = Hash(float2(b + 3.1, u.y * 91)), g = Hash(float2(b + 9.7, u.y * 57));
-    if (b >= 0 && b < 7) {
-      float tall = 0.45 + 0.55 * h, at = b + 0.5 + (g - 0.5) * 0.7 + (h - 0.5) * 1.6 * up * up;
-      cover = max(cover, step(abs(x - at), 0.20 * (1 - up / tall)) * step(up, tall));
-    }
-  }
-  clip(cover - 0.5);
-  // the color of the ground at its root. Somebody may stand in front of that place, so look beside it as well
-  float3 c = 0;
-  float found = 0;
-  for (int j = 0; j < 5; j++) {
-    float2 q = saturate(t.zw + float2(j == 0 ? 0 : (j < 3 ? -1 : 1) * (j % 2 == 0 ? 0.05 : 0.11), 0));
-    float z = Behind(q);
-    if (found < 0.5 && abs(z - u.x) < 60 + u.x * 0.15) { c = tex2Dlod(Before, float4(q, 0, 0)).rgb; found = 1; }
-  }
-  clip(found - 0.5);
-  float light = dot(c, kLight);
-  // blades are a little greener and more even than the ground, dark below and bright at their tips
-  c = lerp(c, light * float3(0.92, 1.18, 0.55), 0.45);
-  c *= lerp(0.55, 1.55, up) * (0.85 + 0.35 * u.y);
-  return float4(c, 1);
+float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1) : COLOR {
+  float4 g = tex2D(Picture, t.xy);
+  clip(g.a - 0.42);
+  // light from behind shines through the thin upper half
+  float3 color = g.rgb * c.rgb * lerp(0.62, 1.12, t.z) * (1 + 0.9 * c.a * t.z * SunColor.rgb * saturate(Clouds.w));
+  // the fog of the game
+  color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
+  return float4(color, 1);
 }
 
 // 1 = in the sun

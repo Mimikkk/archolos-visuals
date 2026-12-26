@@ -1,5 +1,6 @@
-// Grass. Tufts stand wherever the ground has a picture of grass or of a forest floor. They have no color of their own: they take it from the
-// ground below them, as it is on the screen, with its light and its shadow. So they fit at any time of the day.
+// Grass. Tufts stand wherever the ground has a picture of grass or of a forest floor. They take the tone of that picture and the light that
+// the world has there. They are drawn before the light of the shaders, so sun, shadows, lamps and fog work on them as on everything else.
+// Whoever walks through them bends them aside. The picture is painted by art\grass.py.
 
 #include <Windows.h>
 #include <algorithm>
@@ -12,18 +13,25 @@ namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-// root, then: side and height of the corner, a number that is different for each tuft, direction
-struct GrassCorner { float x, y, z, side, up, chance, turn; };
-struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT triangles = 0; bool ready = false; };
+// The root. pack: corner + 4 x kind of the tuft, a number that is different for each tuft, direction, how far it stands from its card's middle.
+// tone: color of the ground, alpha: how much light there is
+struct GrassCorner { float x, y, z; DWORD pack, tone; };
+struct Field { IDirect3DVertexBuffer9* buffer = nullptr; UINT tufts = 0; bool ready = false; };
+// corners of two cards that cross, for so many tufts at once
+static const UINT kTogether = 8000;
+static IDirect3DIndexBuffer9* g_corners = nullptr;
 static std::unordered_map<unsigned, Field> g_fields;
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static unsigned g_world = 0;
-static const float kReach = 2600;
+static const float kReach = 3000;
+static IDirect3DTexture9* g_picture = nullptr;
 
 void Grass_Drop() {
   for (auto& f : g_fields) Drop(f.second.buffer);
   g_fields.clear();
   Drop(g_layout);
+  Drop(g_picture);
+  Drop(g_corners);
 }
 
 // the same numbers for the same place every time
@@ -42,30 +50,65 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
     const float a[3] = { g.p[1][0] - g.p[0][0], g.p[1][1] - g.p[0][1], g.p[1][2] - g.p[0][2] }, b[3] = { g.p[2][0] - g.p[0][0], g.p[2][1] - g.p[0][1], g.p[2][2] - g.p[0][2] };
     const float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
     // one tuft for so many square cm
-    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 1500 * g.dense + rest;
+    const float wanted = 0.5f * sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / 560 * g.dense + rest;
     const int count = (int)wanted;
     rest = wanted - count;
-    for (int i = 0; i < count && corners.size() < 360000; i++) {
+    for (int i = 0; i < count && corners.size() < 150000; i++) {
       float s = Chance(), t = Chance();
       if (s + t > 1) { s = 1 - s; t = 1 - t; }
       const float at[3] = { g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };
       const float chance = Chance(), turn = Chance() * 6.2831853f;
-      static const float kCorners[6][2] = { { -1, 0 }, { -1, 1 }, { 1, 1 }, { -1, 0 }, { 1, 1 }, { 1, 0 } };
-      for (auto& k : kCorners) corners.push_back({ at[0], at[1], at[2], k[0], k[1], chance, turn });
+      if (at[1] < Scene_Sea() + 60) continue;
+      const float kind = Chance(), light = g.light[0] + (g.light[1] - g.light[0]) * s + (g.light[2] - g.light[0]) * t;
+      // 0 = meadow, 1 = high with ears, 2 = forest floor, 3 = dry
+      const int which = g.forest ? (kind < 0.72f ? 2 : 0) : kind < 0.74f ? 0 : kind < 0.93f ? 1 : 3;
+      const DWORD tone = D3DCOLOR_COLORVALUE(g.color[0], g.color[1], g.color[2], std::clamp(light, 0.0f, 1.0f));
+      for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) {
+        const DWORD way = (DWORD)(fmodf(turn / 6.2831853f + card * 0.27f, 1.0f) * 255);
+        corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(0, way, (DWORD)(chance * 255), corner + 4 * which), tone });
+      }
     }
   }
-  field.triangles = (UINT)corners.size() / 3;
-  if (!field.triangles) return;
+  field.tufts = (UINT)corners.size() / 8;
+  if (!field.tufts) return;
   const UINT bytes = (UINT)(corners.size() * sizeof(GrassCorner));
   void* to = nullptr;
-  if (FAILED(device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &field.buffer, nullptr)) || FAILED(field.buffer->Lock(0, bytes, &to, 0))) { Drop(field.buffer); field.triangles = 0; return; }
+  if (FAILED(device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &field.buffer, nullptr)) || FAILED(field.buffer->Lock(0, bytes, &to, 0))) { Drop(field.buffer); field.tufts = 0; return; }
   memcpy(to, corners.data(), bytes);
   field.buffer->Unlock();
 }
 
+static bool Picture(IDirect3DDevice9* device) {
+  static bool failed = false;
+  if (g_picture || failed) return g_picture != nullptr;
+  failed = true;
+  HMODULE module = nullptr;
+  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&Picture, &module);
+  // 10 = RT_RCDATA
+  const HRSRC found = FindResourceA(module, "GRASS", MAKEINTRESOURCEA(10));
+  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
+  const unsigned* head = loaded ? (const unsigned*)LockResource(loaded) : nullptr;
+  if (!head) return false;
+  // by way of a texture in memory: one in video memory cannot be written directly
+  IDirect3DTexture9* memory = nullptr;
+  if (FAILED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_SYSTEMMEM, &memory, nullptr))) return false;
+  const BYTE* from = (const BYTE*)(head + 3);
+  for (UINT level = 0; level < head[2]; level++) {
+    const UINT row = (head[0] >> level) * 4, rows = (head[1] >> level) / 4;
+    D3DLOCKED_RECT r{};
+    if (SUCCEEDED(memory->LockRect(level, &r, nullptr, 0))) { for (UINT y = 0; y < rows; y++) memcpy((BYTE*)r.pBits + y * r.Pitch, from + y * row, row); memory->UnlockRect(level); }
+    from += row * rows;
+  }
+  if (SUCCEEDED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_DEFAULT, &g_picture, nullptr)) && FAILED(device->UpdateTexture(memory, g_picture))) Drop(g_picture);
+  Drop(memory);
+  failed = !g_picture;
+  if (failed) Log("no grass: its picture could not be made");
+  return !failed;
+}
+
 bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
   const unsigned world = Scene_World();
-  if (!world) return false;
+  if (!world || !Picture(device)) return false;
   if (world != g_world) { Grass_Drop(); g_world = world; }
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   // away with what is far behind
@@ -77,7 +120,7 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
   for (int x = cx - 1; x <= cx + 1; x++) for (int z = cz - 1; z <= cz + 1; z++) {
     Field& f = g_fields[(unsigned)(x + 32768) << 16 | (unsigned)(z + 32768) & 0xFFFF];
     // one new field in each picture
-    if (!f.ready && !made) { Plant(device, f, x, z); made = f.triangles > 0; }
+    if (!f.ready && !made) { Plant(device, f, x, z); made = f.tufts > 0; }
     any |= f.buffer != nullptr;
   }
   return any;
@@ -85,9 +128,16 @@ bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
 
 void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength) {
   if (!g_layout) {
-    const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
+    const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT3, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 12, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 1 }, { 0, 16, D3DDECLTYPE_D3DCOLOR, 0, D3DDECLUSAGE_COLOR, 0 }, D3DDECL_END() };
     if (FAILED(device->CreateVertexDeclaration(layout, &g_layout))) return;
   }
+  if (!g_corners) {
+    WORD* to = nullptr;
+    if (FAILED(device->CreateIndexBuffer(kTogether * 12 * 2, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_DEFAULT, &g_corners, nullptr)) || FAILED(g_corners->Lock(0, 0, (void**)&to, 0))) { Drop(g_corners); return; }
+    for (UINT i = 0; i < kTogether * 2; i++) for (int k : { 0, 1, 2, 0, 2, 3 }) *to++ = (WORD)(i * 4 + k);
+    g_corners->Unlock();
+  }
+  device->SetIndices(g_corners);
   device->SetVertexDeclaration(g_layout);
   device->SetVertexShader(vs);
   device->SetPixelShader(ps);
@@ -95,10 +145,26 @@ void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DP
   device->SetVertexShaderConstantF(33, place.world[0], 8);
   const float set[4] = { kReach, strength, 0, 0 };
   device->SetVertexShaderConstantF(48, set, 1);
+  float feet[8][4] = {}, light[2][4] = {};
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  Scene_Feet(at, feet);
+  device->SetVertexShaderConstantF(70, feet[0], 8);
+  Scene_Light(light[0], light[1]);
+  device->SetVertexShaderConstantF(78, light[0], 2);
+  device->SetTexture(0, g_picture);
+  device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_ANISOTROPIC);
+  device->SetSamplerState(0, D3DSAMP_MAXANISOTROPY, 4);
+  device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
+  device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+  device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+  for (auto s : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(0, s, D3DTADDRESS_CLAMP);
   for (auto& f : g_fields) {
     if (!f.second.buffer) continue;
     device->SetStreamSource(0, f.second.buffer, 0, sizeof(GrassCorner));
-    device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, f.second.triangles);
+    for (UINT from = 0; from < f.second.tufts; from += kTogether) {
+      const UINT count = std::min(kTogether, f.second.tufts - from);
+      device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, from * 8, 0, count * 8, 0, count * 4);
+    }
   }
 }
 

@@ -23,8 +23,13 @@ namespace ENGINE {
   // the triangles of one cell. Three points each
   void Scene_Cell(int x, int z, std::vector<ScenePoint>& out);
   // ground where grass grows, one triangle. dense: 1 = a meadow
-  struct GrassGround { float p[3][3]; float dense; };
+  // light: how much light the world has put on each corner, 0 to 1. color: of its picture, 0 to 1
+  struct GrassGround { float p[3][3]; float dense; bool forest; float light[3], color[3]; };
   void Scene_Grass(int x, int z, std::vector<GrassGround>& out);
+  // who treads on it: the nearest people and animals, place and radius. Returns how many
+  int Scene_Feet(const float eye[3], float out[8][4]);
+  // the light outdoors at this hour, for places with no and with all of it
+  void Scene_Light(float dark[3], float bright[3]);
   // places on the ground of a forest, for fireflies: grass or moss with trees around, not a beach
   struct ForestSpot { float x, y, z; };
   void Scene_Forest(int x, int z, std::vector<ForestSpot>& out);
