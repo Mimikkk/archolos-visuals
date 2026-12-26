@@ -131,7 +131,7 @@ static Growth Dense(zCMaterial* m) {
   float dense = 0;
   bool forest = false;
   if (text) {
-    if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "GRAS_") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
+    if (strstr(text, "GRASS") || strstr(text, "WIESE") || strstr(text, "GRAS") || strstr(text, "MEADOW")) dense = strstr(text, "STONE") ? 0.6f : 1.0f;
     else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) { dense = 0.5f; forest = true; }
     if (strstr(text, "TRANS")) dense *= 0.5f;
     if (strstr(text, "ROOF") || strstr(text, "WALL") || strstr(text, "PATH")) dense = 0;

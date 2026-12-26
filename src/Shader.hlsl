@@ -621,7 +621,7 @@ void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   w += (x * k.x * 0.62 + y * k.y) * size;
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x), away = length(p);
-  bool gone = turned.r > GrassSet.y || p.z < 40 || away > 1150;
+  bool gone = turned.r > GrassSet.y || p.z < 170 || away > 1150;
   o = gone ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
   n = normalize(cross(y, x));
   t = float4(k, 1, away);
