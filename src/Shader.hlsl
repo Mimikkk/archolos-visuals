@@ -586,7 +586,10 @@ float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : 
   float4 g = tex2D(Picture, t.xy);
   clip(g.a - lerp(0.42, lerp(0.22, 0.62, Even(at)), Frame.y));
   // light from behind shines through the thin upper half
+  // ears: not too yellow
+  if (g.r > g.g * 1.05) g.rgb = lerp(g.rgb, dot(g.rgb, kLight), 0.35);
   float3 color = g.rgb * c.rgb * lerp(0.62, 1.12, t.z) * (1 + 0.9 * c.a * t.z * SunColor.rgb * saturate(Clouds.w));
+  color *= lerp(1, float3(0.82, 0.88, 1.0), Night());
   // the fog of the game
   color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
   return float4(color, 1);
@@ -597,8 +600,6 @@ void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   float away = length(at.xyz - eye);
   w = at.xyz;
-  // in the distance they sink into the ground, each at a place of its own
-  w.y -= 70 * saturate((away - GrassSet.x * (0.45 + 0.45 * what.a)) / 350);
   float3 p = FromWorld(w - eye);
   float A = View.y / (View.y - View.x);
   // (never leave out single corners: the triangle would reach over half of the screen)
@@ -633,7 +634,9 @@ void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLO
   t = float4(k, 1, away);
   c = float4(lerp(dot(tone.rgb, kLight), tone.rgb, 0.65) * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 0.95, own);
 }
-float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3) : COLOR {
+float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3, float2 at : VPOS) : COLOR {
+  // in the distance they dissolve, each at a place of its own. (Do not let them sink: under a bridge or an arch they would come out again)
+  clip(saturate((GrassSet.x * (0.55 + 0.35 * c.a) - t.w) / 300 + 1) - lerp(0.5, Even(at) * 0.998, Frame.y) - 0.001);
   float3 color = c.rgb;
   // from three sides, or it would be drawn out on slopes
   float3 side = pow(abs(n), 3);
@@ -830,16 +833,18 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
 
     // rain: what looks up gets dark and shines, most of all in puddles
     [branch] if (Weather.y > 0) {
-      float flat_ = smoothstep(0.75, 0.97, wn.y), pool = smoothstep(0.50, 0.68, Noise(w.xz / 170) * 0.7 + Noise(w.xz / 47) * 0.3);
+      // (farther away the edges of the polygons would show in a puddle)
+      float flat_ = smoothstep(0.88, 0.99, wn.y), pool = smoothstep(0.50, 0.68, Noise(w.xz / 170) * 0.7 + Noise(w.xz / 47) * 0.3) * (1 - smoothstep(1200, 2500, z));
       float wet = Weather.y * flat_ * saturate(1.3 - z / 4500) * clear;
       c *= 1 - 0.30 * wet;
       if (Rain.z > 0 && z < 900) { float2 g = Rings(w.xz) * 0.10 * pool; n = normalize(n + FromWorld(float3(g.x, 0, g.y))); }
       float3 way = reflect(normalize(p), n);
       float grazing = pow(1 - saturate(dot(-normalize(p), n)), 3);
       [branch] if (wet > 0.05) {
-        float4 seen = Mirror(p + n * 2, way, 12);
-        float3 shine = lerp(Above.rgb * 0.55, seen.rgb, saturate(seen.a));
-        c = lerp(c, shine, wet * lerp(0.05, 0.55, pool) * lerp(0.35, 1, grazing));
+        float4 seen = Mirror(p + n * 2, way, 4 + 8 * Even(t / Pixel.xy));
+        // what is not in the picture is the grey sky
+        float3 grey = lerp(Haze(ToWorld(way)), dot(Above.rgb, kLight), 0.6 * Clouds.y) * 0.75, shine = lerp(grey, seen.rgb, saturate(seen.a));
+        c = lerp(c, shine, wet * lerp(0.05, 0.40, pool) * lerp(0.35, 1, grazing));
       }
     }
 
@@ -1640,7 +1645,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
     float z = Sky(Raw(t)) ? 100000 : Far(Raw(t)), much = saturate((z / Weather.z - 1.7) * 0.55);
     if (much > 0) {
       float3 sum = tex2D(Picture, t).rgb;
-      float all = 1, turn = Even(t / Pixel.xy) * 6.2831853;
+      float all = 1, turn = frac(Even(t / Pixel.xy) - Frame.x + 1) * 6.2831853;
       for (int i = 0; i < 20; i++) {
         float s, k;
         sincos(turn + i * 2.3999632, s, k);
@@ -1652,7 +1657,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
       }
       // only the difference: the colors have been worked on already
       float3 plain = tex2D(Picture, t).rgb;
-      c = max(c * (sum / all + 0.02) / (plain + 0.02), 0) * saturate(much * 3) + c * (1 - saturate(much * 3));
+      c = max(c * clamp((sum / all + 0.06) / (plain + 0.06), 0.4, 2.5), 0) * saturate(much * 3) + c * (1 - saturate(much * 3));
     }
   }
 

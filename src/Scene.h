@@ -38,6 +38,9 @@ namespace ENGINE {
   void Scene_Light(float dark[3], float bright[3]);
   // places on the ground of a forest, for fireflies: grass or moss with trees around, not a beach
   struct ForestSpot { float x, y, z; };
+  // things that stand in a square: grass must not grow through them. low, high = their box
+  struct Standing { float low[3], high[3]; };
+  void Scene_Standing(int x, int z, std::vector<Standing>& out);
   void Scene_Forest(int x, int z, std::vector<ForestSpot>& out);
   void Scene_Things(const float center[3], float range, std::vector<SceneThing>& out);
   void Scene_Mesh(const void* mesh, std::vector<ScenePoint>& out);

@@ -276,6 +276,31 @@ void Scene_Light(float dark[3], float bright[3]) {
   bright[0] = b.r / 255.0f; bright[1] = b.g / 255.0f; bright[2] = b.b / 255.0f;
 }
 
+void Scene_Standing(int x, int z, std::vector<Standing>& out) {
+  out.clear();
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->bspTree.bspRoot) return;
+  static zCArray<zCVob*> found;
+  found.EmptyList();
+  zTBBox3D box;
+  box.mins = zVEC3(x * kCell, -1e6f, z * kCell);
+  box.maxs = zVEC3((x + 1) * kCell, 1e6f, (z + 1) * kCell);
+  ogame->GetGameWorld()->bspTree.bspRoot->CollectVobsInBBox3D(found, box);
+  for (int i = 0; i < found.GetNum(); i++) {
+    zCVob* v = found[i];
+    if (!v || !v->visual || !v->showVisual || v->type == zVOB_TYPE_ITEM || v->type == zVOB_TYPE_NSC || v->visualCamAlign != 0) continue;
+    const zTBBox3D& b = v->bbox3D;
+    // trees, houses and fences are too large for a box
+    if (b.maxs[0] - b.mins[0] > 300 || b.maxs[2] - b.mins[2] > 300) continue;
+    if (auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(v->visual)) {
+      bool leaves = false;
+      for (int s = 0; s < mesh->numSubMeshes; s++) leaves |= HasHoles(mesh->subMeshList[s].material);
+      if (leaves) continue;
+    }
+    else if (!zDYNAMIC_CAST<zCModel>(v->visual)) continue;
+    out.push_back({ { b.mins[0], b.mins[1], b.mins[2] }, { b.maxs[0], b.maxs[1], b.maxs[2] } });
+  }
+}
+
 void Scene_Forest(int x, int z, std::vector<ForestSpot>& out) {
   out.clear();
   std::vector<GrassGround> ground;

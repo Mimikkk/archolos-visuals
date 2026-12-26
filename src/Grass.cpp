@@ -42,6 +42,9 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
   field.ready = true;
   static std::vector<GrassGround> ground;
   Scene_Grass(cx, cz, ground);
+  static std::vector<Standing> things;
+  things.clear();
+  if (!ground.empty()) Scene_Standing(cx, cz, things);
   static std::vector<GrassCorner> corners;
   corners.clear();
   g_seed = (unsigned)(cx * 7919 + cz * 104729) | 1;
@@ -59,7 +62,14 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
       const float at[3] = { g.p[0][0] + a[0] * s + b[0] * t, g.p[0][1] + a[1] * s + b[1] * t, g.p[0][2] + a[2] * s + b[2] * t };
       const float chance = Chance(), turn = Chance() * 6.2831853f;
       if (at[1] < Scene_Sea() + 60) continue;
+      bool taken = false;
+      for (const Standing& t : things) {
+        // round inside of the box, with a little room for the blades
+        const float dx = (at[0] - (t.low[0] + t.high[0]) / 2) / ((t.high[0] - t.low[0]) / 2 + 12), dz = (at[2] - (t.low[2] + t.high[2]) / 2) / ((t.high[2] - t.low[2]) / 2 + 12);
+        if (dx * dx + dz * dz < 1 && at[1] > t.low[1] - 60 && at[1] < t.high[1] + 10 && t.low[1] < at[1] + 60) { taken = true; break; }
+      }
       const float kind = Chance(), light = g.light[0] + (g.light[1] - g.light[0]) * s + (g.light[2] - g.light[0]) * t;
+      if (taken) continue;
       // 0 = meadow, 1 = high with ears, 2 = forest floor, 3 = dry
       const int which = g.forest ? (kind < 0.72f ? 2 : 0) : kind < 0.74f ? 0 : kind < 0.93f ? 1 : 3;
       const DWORD tone = D3DCOLOR_COLORVALUE(g.color[0], g.color[1], g.color[2], std::clamp(light, 0.0f, 1.0f));

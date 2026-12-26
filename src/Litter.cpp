@@ -150,6 +150,7 @@ void Litter_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
   device->SetVertexShaderConstantF(33, place.world[0], 8);
   const float set[4] = { kLitterReach, 0, 0, 0 };
   device->SetVertexShaderConstantF(48, set, 1);
+  device->SetPixelShaderConstantF(48, set, 1);
   float light[2][4] = {};
   Scene_Light(light[0], light[1]);
   device->SetVertexShaderConstantF(124, light[0], 2);
@@ -184,6 +185,7 @@ void Litter_Fall(IDirect3DDevice9* device, IDirect3DVertexShader9* vs) {
   device->SetVertexShader(vs);
   const float set[4] = { kLitterReach, much, 0, 0 };
   device->SetVertexShaderConstantF(48, set, 1);
+  device->SetPixelShaderConstantF(48, set, 1);
   device->SetStreamSource(0, g_falling, 0, sizeof(LitterPoint));
   device->DrawPrimitive(D3DPT_TRIANGLELIST, 0, kFalling * 2);
 }
