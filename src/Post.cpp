@@ -117,6 +117,15 @@ static std::vector<IDirect3DTexture9*> g_wanted;
 static unsigned g_picture = 0;
 // DXVK takes a new pixel shader together with the fixed way for the vertices. Real Direct3D 9 does not
 static bool g_fastRelief = false;
+// what a surface looks like from close by: stone, soil, wood, plaster and cloth
+static IDirect3DTexture9* g_detail[4] = {};
+static bool g_noDetail = false;
+static int g_detailKind = -1;
+// 1 = the pictures lie in the world, 0 = on the thing
+static float g_detailWorld = 0;
+// the crown of a tree: its middle, seen from the camera, and its size. Then: a number of its own
+static float g_crown[8] = {};
+static float g_reliefRows[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
 
 static void DropHeights() {
@@ -205,6 +214,13 @@ static void ReliefFog() {
   SetFrame();
 }
 
+static void SetDetail() {
+  IDirect3DTexture9* const picture = g_detailKind >= 0 ? g_detail[g_detailKind] : nullptr;
+  const float strength[4] = { picture ? g_set.detail : 0, g_detailWorld, 0, 0 };
+  g_device->SetPixelShaderConstantF(74, strength, 1);
+  if (picture) g_device->SetTexture(5, picture);
+}
+
 // true: the shader is set, and the drawing has to be followed by ReliefOff
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
@@ -219,7 +235,7 @@ static bool ReliefOn() {
   // solid, and one of two ways: picture x light, or (light map + light) x picture
   int kind = 0;
   bool leaf = false;
-  if (!blend && test && g_fastRelief && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ && op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) { kind = 1; leaf = true; }
+  if (test && g_fastRelief && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ && op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) { kind = 1; leaf = true; }
   if (!blend && !test && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZ) {
     if (op == D3DTOP_MODULATE && next == D3DTOP_DISABLE) kind = 1;
     else if (g_fastRelief && op == D3DTOP_ADD && next == D3DTOP_MODULATE && last == D3DTOP_DISABLE && (fvf & D3DFVF_TEXCOUNT_MASK) == D3DFVF_TEX2) kind = 2;
@@ -237,6 +253,9 @@ static bool ReliefOn() {
       g_putCount = 0;
       g_device->SetPixelShader(g_ps[LEAF]);
       ReliefFog();
+      // trees are mixed with what is behind them: their edges are soft already
+      const float edge[4] = { 0, 0, blend ? 0.0f : 1.0f, 0 };
+      g_device->SetPixelShaderConstantF(74, edge, 1);
       base->Release();
       return true;
     }
@@ -260,7 +279,7 @@ static bool ReliefOn() {
       g_device->SetTexture(1, h.texture);
       g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? RELIEFFAST : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
-      if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); }
+      if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(); }
     }
     h.seen = g_picture;
   }
@@ -293,6 +312,12 @@ static HRESULT WINAPI DrawIndexed_h(IDirect3DDevice9* device, D3DPRIMITIVETYPE t
 void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]) {
   memcpy(g_reliefUp, up, 16);
   memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
+void Post_World(const Place& place) {
+  memcpy(g_reliefRows, place.world, 48);
+  if (g_device && !g_is11 && !g_broken && g_vs && g_set.detail > 0) for (int i = 0; i < 4; i++) if (!g_detail[i] && !g_noDetail) { const char name[] = { 'D', 'E', 'T', 'A', 'I', 'L', (char)('0' + i), 0 }; g_detail[i] = Painted(g_device, name); g_noDetail |= !g_detail[i]; }
+}
+void Post_Detail(int kind, bool world) { g_detailKind = kind; g_detailWorld = kind == 2 ? 2.0f : world ? 1.0f : 0.0f; }
+void Post_Crown(const float* crown) { if (crown) memcpy(g_crown, crown, 32); else memset(g_crown, 0, 32); }
 void Post_Relief(float depth, float gloss, float wet) {
   if (g_is11 || g_broken || !g_device || !g_vs || !g_depthSurface) depth = 0;
   const bool was = g_reliefDepth > 0, on = depth > 0;
@@ -300,6 +325,12 @@ void Post_Relief(float depth, float gloss, float wet) {
   if (on) {
     const float numbers[16] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
     g_device->SetPixelShaderConstantF(0, numbers, 4);
+    g_device->SetPixelShaderConstantF(33, g_reliefRows[0], 3);
+    g_device->SetPixelShaderConstantF(72, g_crown, 2);
+    if (!was) {
+      for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP);
+      for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR);
+    }
   }
   if (!on && was) Kind(0);
 }
@@ -347,7 +378,7 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1] }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1], &g_steady[0], &g_steady[1], &g_detail[0], &g_detail[1], &g_detail[2], &g_detail[3] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
@@ -561,6 +592,31 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   g_size = d;
   Log("picture: %u x %u, format %d, samples %d", d.Width, d.Height, d.Format, d.MultiSampleType);
   return true;
+}
+
+// width, height, number of levels, then all levels as DXT5
+IDirect3DTexture9* Painted(IDirect3DDevice9* device, const char* name) {
+  HMODULE module = nullptr;
+  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&Painted, &module);
+  // 10 = RT_RCDATA
+  const HRSRC found = FindResourceA(module, name, MAKEINTRESOURCEA(10));
+  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
+  const unsigned* head = loaded ? (const unsigned*)LockResource(loaded) : nullptr;
+  // by way of a texture in memory: one in video memory cannot be written directly
+  IDirect3DTexture9* memory = nullptr, * texture = nullptr;
+  if (head && SUCCEEDED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_SYSTEMMEM, &memory, nullptr))) {
+    const BYTE* from = (const BYTE*)(head + 3);
+    for (UINT level = 0; level < head[2]; level++) {
+      const UINT row = (head[0] >> level) * 4, rows = (head[1] >> level) / 4;
+      D3DLOCKED_RECT r{};
+      if (SUCCEEDED(memory->LockRect(level, &r, nullptr, 0))) { for (UINT y = 0; y < rows; y++) memcpy((BYTE*)r.pBits + y * r.Pitch, from + y * row, row); memory->UnlockRect(level); }
+      from += row * rows;
+    }
+    if (SUCCEEDED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_DEFAULT, &texture, nullptr)) && FAILED(device->UpdateTexture(memory, texture))) Drop(texture);
+    Drop(memory);
+  }
+  if (!texture) Log("the picture %s could not be made", name);
+  return texture;
 }
 
 // draws "from" through a shader over the whole of "to"

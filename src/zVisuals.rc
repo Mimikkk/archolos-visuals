@@ -1,2 +1,6 @@
 SHADER RCDATA "Shader.hlsl"
 GRASS RCDATA "../art/grass.dxt"
+DETAIL0 RCDATA "../art/detail0.dxt"
+DETAIL1 RCDATA "../art/detail1.dxt"
+DETAIL2 RCDATA "../art/detail2.dxt"
+DETAIL3 RCDATA "../art/detail3.dxt"

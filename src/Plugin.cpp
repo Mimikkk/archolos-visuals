@@ -97,10 +97,11 @@ static void ReadSettings() {
   g_wanted.daylight = percent("Exposure");
   g_wanted.beams = percent("SunBeams");
   g_wanted.steady = percent("SmoothOverTime");
+  g_wanted.detail = percent("SurfaceDetail");
   g_wanted.grass = percent("Grass");
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f, sparks %.0f, dust %.0f, fireflies %.0f, haze %.0f, fire shadows %.0f, exposure %.0f, beams %.0f, over time %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f, sparks %.0f, dust %.0f, fireflies %.0f, haze %.0f, fire shadows %.0f, exposure %.0f, beams %.0f, over time %.0f, detail %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100, g_wanted.inside * 100, g_wanted.glowAir * 100, g_wanted.sparks * 100, g_wanted.dust * 100, g_wanted.fireflies * 100, g_wanted.haze * 100, g_wanted.fireShadows * 100, g_wanted.daylight * 100, g_wanted.beams * 100, g_wanted.steady * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100, g_wanted.inside * 100, g_wanted.glowAir * 100, g_wanted.sparks * 100, g_wanted.dust * 100, g_wanted.fireflies * 100, g_wanted.haze * 100, g_wanted.fireShadows * 100, g_wanted.daylight * 100, g_wanted.beams * 100, g_wanted.steady * 100, g_wanted.detail * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -286,6 +287,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     const Place place = PlaceNow(camera);
     g_wetNow = place.weather[1];
     g_place = place;
+    Post_World(place);
     g_personShadows = g_set.sunShadows > 0 && place.clouds[3] * place.rain[3] > 0.05f;
     const float light[4] = { sun.way[0], sun.way[1], sun.way[2], place.clouds[3] * SunOpen() * (1 - 0.7f * place.clouds[1]) };
     float lamp[4] = { 0, 0, 0, 1 };
@@ -521,12 +523,34 @@ static bool IsPlant(zCVisual* visual) {
   if (k.first != text) {
     k.first = text;
     k.second = false;
-    for (const char* part : { "TREE", "BUSH", "GRASS", "PLANT", "FERN", "WEED", "REED", "LEAF", "FLOWER", "WHEAT", "CORN", "SHRUB" }) k.second |= strstr(text, part) != nullptr;
+    for (const char* part : { "TREE", "BUSH", "GRASS", "PLANT", "FERN", "WEED", "REED", "LEAF", "FLOWER", "WHEAT", "CORN", "SHRUB", "TANNE", "FARN", "BAUM", "BUSCH", "STRAUCH", "SPRUCE", "PINE_", "OAK" }) k.second |= strstr(text, part) != nullptr;
     // dead wood does not bend
-    for (const char* part : { "TRUNK", "STUMP", "LOG", "ROOT", "DEAD", "CUT", "STONE", "ROCK", "POT", "WOOD" }) k.second &= strstr(text, part) == nullptr;
+    for (const char* part : { "TRUNK", "STUMP", "LOG", "ROOT", "DEAD", "CUT", "STONE", "ROCK", "POT", "WOOD", "STAMM", "STUMPF", "STEIN" }) k.second &= strstr(text, part) == nullptr;
     if (k.second && TestHour() >= 0) { static int n = 0; if (n++ < 25) Log("TEST plant %s", text); }
   }
   return k.second;
+}
+// what something is made of, by the name of its picture. See Post_Detail
+static int MadeOf(zCMaterial* material) {
+  zCTexture* texture = material ? material->texture : nullptr;
+  if (!texture) return -1;
+  // the engine may use an address again for something else
+  static std::unordered_map<zCTexture*, int> known;
+  static unsigned world = 0, calls = 0;
+  if (world != Scene_World() || ++calls > 400000) { world = Scene_World(); calls = 0; known.clear(); }
+  const auto it = known.find(texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = texture->GetObjectName();
+  const char* text = name.ToChar();
+  auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
+  int kind = -1;
+  if (has({ "WATER", "LAVA", "GLASS", "SKY", "WINDOW", "ICE" })) kind = -1;
+  else if (has({ "WOOD", "HOLZ", "PLANK", "BRETT", "BARK", "RINDE", "TREE", "BEAM", "BALKEN", "ROOF", "DACH", "DOOR", "CHEST", "BARREL", "FASS", "TABLE", "CRATE", "KISTE", "FENCE", "BOARD" })) kind = 2;
+  else if (has({ "STONE", "STEIN", "ROCK", "FELS", "WALL", "BRICK", "MAUER", "CASTLE", "CAVE", "HOEHLE", "MARBLE", "MINE", "RUIN", "TOWER", "PFLASTER", "TEMPLE" })) kind = 0;
+  else if (has({ "GROUND", "BODEN", "ERDE", "SOIL", "DIRT", "SAND", "PATH", "WEG", "GRASS", "GRAS", "WIESE", "MUD", "MOSS", "LEAVES", "SNOW", "ACKER", "FIELD", "STRAND", "SWAMP" })) kind = 1;
+  else if (has({ "PLASTER", "PUTZ", "CLOTH", "CARPET", "TEPPICH", "STOFF", "CURTAIN", "BED", "LEATHER", "STRAW", "STROH" })) kind = 3;
+  else if (!texture->hasAlpha) kind = 3;
+  return known[texture] = kind;
 }
 int __fastcall VobRender_h(zCVob*, zTRenderContext&);
 static auto Hook_VobRender = Union::CreateHook((void*)At(0x005D6090, 0x006015D0), &VobRender_h, Union::HookType::Hook_Detours);
@@ -535,6 +559,11 @@ void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   const bool relief = g_camera && !g_early && g_set.relief > 0;
+  if (relief) {
+    // all polygons of one call have the same picture
+    auto& list = *(zCArray<zCPolygon*>*)polygons;
+    Post_Detail(list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1, true);
+  }
   if (relief) Post_Relief(1.9f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
   Hook_Pack(manager, polygons, shader);
   if (relief) Post_Relief(0, 0, 0);
@@ -554,6 +583,26 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
     if (zDYNAMIC_CAST<zCProgMeshProto>(vob->visual)) depth = 1.0f;
     else if (zDYNAMIC_CAST<zCModel>(vob->visual)) depth = 0.35f;
   }
+  bool tree = false;
+  if (depth >= 1) {
+    auto* mesh = zDYNAMIC_CAST<zCProgMeshProto>(vob->visual);
+    const int kind = mesh && mesh->numSubMeshes > 0 ? MadeOf(mesh->subMeshList[0].material) : -1;
+    Post_Detail(kind, false);
+    const zTBBox3D& b = vob->bbox3D;
+    const float high = b.maxs[1] - b.mins[1];
+    tree = high > 260 && IsPlant(vob->visual);
+    if (tree) {
+      // the crown: the upper part of the box
+      const float at[3] = { (b.mins[0] + b.maxs[0]) / 2 - g_place.world[0][3], b.mins[1] + high * 0.60f - g_place.world[1][3], (b.mins[2] + b.maxs[2]) / 2 - g_place.world[2][3] };
+      float crown[8] = {};
+      for (int i = 0; i < 3; i++) crown[i] = at[0] * g_place.world[0][i] + at[1] * g_place.world[1][i] + at[2] * g_place.world[2][i];
+      crown[3] = std::max({ b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2], high * 0.8f }) * 0.5f;
+      const float own = fabsf(vob->trafoObjToWorld[0][3] * 0.0137f + vob->trafoObjToWorld[2][3] * 0.0211f);
+      crown[4] = own - floorf(own);
+      Post_Crown(crown);
+    }
+  }
+  else Post_Detail(depth > 0 ? 3 : -1, false);
   if (depth > 0) Post_Relief(depth * g_set.relief, g_set.gloss, g_wetNow * 0.6f);
   // people within the reach of the detailed shadows
   const bool person = depth > 0 && depth < 1 && g_personShadows && context.distVobToCam < 2600;
@@ -561,6 +610,7 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   const int result = Hook_VobRender(vob, context);
   if (person) Post_Person(false, nullptr);
   if (depth > 0) Post_Relief(0, 0, 0);
+  if (tree) Post_Crown(nullptr);
   return result;
 }
 int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {

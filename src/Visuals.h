@@ -19,7 +19,7 @@ namespace ENGINE {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1, steady = 1, detail = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
@@ -69,6 +69,12 @@ namespace ENGINE {
   void Post_Rain(bool on);
   // walls, ground and things get a relief while this is on. depth = how deep, in cm. 0 = off
   void Post_Relief(float depth, float gloss, float wet);
+  // where the camera is, for what follows
+  void Post_World(const Place& place);
+  // what the next things are made of: 0 stone, 1 soil, 2 wood, 3 plaster and cloth, -1 nothing. world: polygons of the world
+  void Post_Detail(int kind, bool world);
+  // the next thing is a tree: middle of its crown seen from the camera, radius, a number of its own, 3 x nothing. nullptr = no tree
+  void Post_Crown(const float* crown);
   // while a person is drawn: once more, seen from the sun
   void Post_Person(bool on, const Place* place);
   // the light for it, seen from the camera: direction to the sun with its strength, place of the nearest lamp with its range

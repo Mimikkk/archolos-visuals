@@ -17,6 +17,9 @@ namespace ENGINE {
   void Shadow_ClearPeople(IDirect3DDevice9* device);
   void Shadow_Drop();
 
+  // Post.cpp: one of the pictures that are painted by the scripts in art and lie in the DLL as DXT5. nullptr = something is wrong
+  IDirect3DTexture9* Painted(IDirect3DDevice9* device, const char* name);
+
   // Grass.cpp. True: there is some near the camera
   bool Grass_Near(IDirect3DDevice9* device, const Place& place);
   void Grass_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const View& eye, const Place& place, float strength);

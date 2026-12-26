@@ -78,37 +78,11 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
   field.buffer->Unlock();
 }
 
-static bool Picture(IDirect3DDevice9* device) {
-  static bool failed = false;
-  if (g_picture || failed) return g_picture != nullptr;
-  failed = true;
-  HMODULE module = nullptr;
-  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&Picture, &module);
-  // 10 = RT_RCDATA
-  const HRSRC found = FindResourceA(module, "GRASS", MAKEINTRESOURCEA(10));
-  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
-  const unsigned* head = loaded ? (const unsigned*)LockResource(loaded) : nullptr;
-  if (!head) return false;
-  // by way of a texture in memory: one in video memory cannot be written directly
-  IDirect3DTexture9* memory = nullptr;
-  if (FAILED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_SYSTEMMEM, &memory, nullptr))) return false;
-  const BYTE* from = (const BYTE*)(head + 3);
-  for (UINT level = 0; level < head[2]; level++) {
-    const UINT row = (head[0] >> level) * 4, rows = (head[1] >> level) / 4;
-    D3DLOCKED_RECT r{};
-    if (SUCCEEDED(memory->LockRect(level, &r, nullptr, 0))) { for (UINT y = 0; y < rows; y++) memcpy((BYTE*)r.pBits + y * r.Pitch, from + y * row, row); memory->UnlockRect(level); }
-    from += row * rows;
-  }
-  if (SUCCEEDED(device->CreateTexture(head[0], head[1], head[2], 0, D3DFMT_DXT5, D3DPOOL_DEFAULT, &g_picture, nullptr)) && FAILED(device->UpdateTexture(memory, g_picture))) Drop(g_picture);
-  Drop(memory);
-  failed = !g_picture;
-  if (failed) Log("no grass: its picture could not be made");
-  return !failed;
-}
-
 bool Grass_Near(IDirect3DDevice9* device, const Place& place) {
   const unsigned world = Scene_World();
-  if (!world || !Picture(device)) return false;
+  static bool failed = false;
+  if (!world || failed) return false;
+  if (!g_picture && !(g_picture = Painted(device, "GRASS"))) { failed = true; return false; }
   if (world != g_world) { Grass_Drop(); g_world = world; }
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   // away with what is far behind

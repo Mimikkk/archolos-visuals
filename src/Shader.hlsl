@@ -470,7 +470,7 @@ float4 CloudIn(float3 way, float turn) {
   float3 bright = SunColor.rgb * Clouds.w * lerp(1.45, 0.60, Clouds.y) * (0.30 + 0.70 * saturate(day * 1.5));
   float dusk = Dusk();
   bright = max(bright, SunColor.rgb * day * 0.75 * dusk);
-  float3 shade = lerp(lerp(Above.rgb, day.xxx, 0.42), day * float3(0.62, 0.58, 0.80), dusk * 0.8) * lerp(0.60, 0.48, Clouds.y) + 0.012;
+  float3 shade = lerp(lerp(Above.rgb, day.xxx, 0.72), day * float3(0.62, 0.58, 0.80), dusk * 0.8) * lerp(0.60, 0.48, Clouds.y) + 0.012;
   float3 c = shade + bright * (light * lerp(0.95, 0.35, Clouds.y) + rim);
   // lightning inside of them
   c += float3(0.75, 0.82, 1.0) * Rain.x * (0.25 + 0.9 * light) * smoothstep(0.35, 0.75, Noise(base * 1.7 + slant * 0.8 + floor(Clouds.z * 40)));
@@ -693,7 +693,19 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float4 corner = tex2D(Corner, t);
     float bright = max(c.r, max(c.g, c.b)), shade = lerp(1, corner.a, saturate(More.w * (1 - 0.7 * smoothstep(0.6, 0.95, bright))));
     float z = Far(d0), clear = Clear(z);
-    float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p), wn = ToWorld(n), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
+    float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p), wn, w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
+    // Everything here is made of flat pieces. The mean of the surfaces around a place, 2.5 cm away, makes faces, barrels and trunks round
+    float3 soft = n;
+    [branch] if (z < 1500) {
+      float2 way = max(float2(2.5 / (z * View.z * 2), 2.5 / (z * View.w * 2)), Pixel.xy * 1.5);
+      for (int k = 0; k < 4; k++) {
+        float2 q = t + float2(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0) * way;
+        float zq = Far(Raw(q));
+        if (abs(zq - z) < 6 + z * 0.01) soft += Surface(q, Pixel.xy, zq, Place(q, zq));
+      }
+      soft = normalize(lerp(n, soft, saturate(2 - z / 750)));
+    }
+    wn = ToWorld(soft);
     // the color of the thing itself is not known. A brightened picture is near enough
     float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
     c *= shade;
@@ -811,7 +823,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     [branch] if (much > 0) {
       float3 way = normalize(ToWorld(Place(t, 1)));
       float rise = smoothstep(0, 0.12, way.y);
-      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise;
+      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise * 0.4;
       float3 behind = lerp(c, SkyIn(way, normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0))), rise * (1 - Night()));
       c = lerp(c, behind * (1 - cloud.a) + cloud.rgb, much);
     }
@@ -833,7 +845,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float3 way = normalize(Place(t, 1));
     float towards = saturate(dot(way, SunWay.xyz));
     float wide = pow(towards, 4), close = pow(towards, 24);
-    float air = sky ? 0.50 : 1 - exp(-max(Far(d0) - 300, 0) / 16000);
+    float air = sky ? 0.50 : lerp(1 - exp(-max(Far(d0) - 300, 0) / 16000), 0.50, FogOver(Far(d0) * length(Place(t, 1))));
     float much = saturate(air * (0.24 * wide + 0.30 * close) * SunColor.w);
     c = 1 - (1 - saturate(c)) * (1 - SunColor.rgb * much);
   }
@@ -1052,9 +1064,11 @@ float Raised(float2 t) {
   float h = (wide - all) * 0.15 + (mid - wide) * 0.95 + (fine - mid) * 0.30;
   return saturate(0.55 + h / (all * 0.85 + 0.07) * 0.8);
 }
+// alpha: does it change more from left to right (above 0.5) or from top to bottom? The mean of the whole picture, in its smallest copy, says
+// which way the grain of wood runs
 float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
-  float e = 1.0 / 256;
-  return float4(Raised(t), saturate(0.5 + (Raised(t + float2(e, 0)) - Raised(t - float2(e, 0)))), saturate(0.5 + (Raised(t + float2(0, e)) - Raised(t - float2(0, e)))), 1);
+  float e = 1.0 / 256, x = Raised(t + float2(e, 0)) - Raised(t - float2(e, 0)), y = Raised(t + float2(0, e)) - Raised(t - float2(0, e));
+  return float4(Raised(t), saturate(0.5 + x), saturate(0.5 + y), saturate(0.5 + (abs(x) - abs(y)) * 2));
 }
 
 // Walls and ground, instead of the fixed way of Direct3D: picture x light. The place seen from the camera comes in the second coordinate
@@ -1067,6 +1081,12 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 #define ReliefUp View
 // how many pixels the height map has
 float4 HeightSize : register(c62);
+// how strong the pictures for near surfaces are, y: 1 = they lie in the world, 0 = on the thing, 2 = on the thing and along its grain
+float4 Detail : register(c74);
+sampler DetailMap : register(s5);
+// the crown of a tree: middle and radius, seen from the camera. y: a number of its own
+float4 Crown : register(c72);
+float4 CrownOwn : register(c73);
 // Many lamps of the game are almost pure red. Flames are golden. Light with some blue in it stays as it is
 float3 Golden(float3 c) {
   float red = saturate((c.r - 3 * max(c.b, c.g * 0.45)) / max(c.r, 0.02) * 2.5);
@@ -1158,14 +1178,44 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float strong = saturate(ReliefSun.w * 0.7 + lamp);
   float hollow = 1 - (1 - smoothstep(0.15, 0.62, r.r)) * 0.16 * part * saturate(Relief.x * 0.6);
   // near things: the picture has no more to show, so its heights are used once more, much smaller
-  float fine = (tex2Dgrad(Soft, best * 5.3, ux * 5.3, uy * 5.3).r - 0.55) * saturate(1 - away / 420) * saturate(Relief.x * 0.6);
+  float fine = 0;
+  if (fast) {
+    // surfaces from close by have a grain of their own: 64 cm for each picture, and once more much finer
+    float near = saturate(1.3 - away / 700) * Detail.x;
+    [branch] if (near > 0) {
+      float2 dq, dx, dy;
+      float3 side = gu / max(length(gu), 1e-6), up_ = gv / max(length(gv), 1e-6);
+      if (Detail.y > 1.5) {
+        // whole powers of two, or the picture would slide when the camera moves
+        float k = exp2(clamp(floor(-log2(max(length(gu), 1e-5) * 64) + 0.5), -3, 6));
+        dq = best * k; dx = ux * k; dy = uy * k;
+        if (tex2Dlod(Soft, float4(0.5, 0.5, 0, 12)).a > 0.5) { dq = dq.yx; dx = dx.yx; dy = dy.yx; float3 s = side; side = up_; up_ = s; }
+      }
+      else if (Detail.y > 0.5) {
+        // on the plane that is closest to the wall
+        float3 w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w), wn = abs(ToWorld(n)), wx = ToWorld(px), wy = ToWorld(py);
+        if (wn.y > max(wn.x, wn.z)) { dq = w.xz; dx = wx.xz; dy = wy.xz; side = FromWorld(float3(1, 0, 0)); up_ = FromWorld(float3(0, 0, 1)); }
+        else if (wn.x > wn.z) { dq = w.zy; dx = wx.zy; dy = wy.zy; side = FromWorld(float3(0, 0, 1)); up_ = FromWorld(float3(0, 1, 0)); }
+        else { dq = w.xy; dx = wx.xy; dy = wy.xy; side = FromWorld(float3(1, 0, 0)); up_ = FromWorld(float3(0, 1, 0)); }
+        dq /= 64; dx /= 64; dy /= 64;
+      }
+      else { dq = best * 5; dx = ux * 5; dy = uy * 5; }
+      float4 g = tex2Dgrad(DetailMap, dq, dx, dy), g2 = tex2Dgrad(DetailMap, dq * 3.7 + 0.37, dx * 3.7, dy * 3.7);
+      float close = saturate(1.6 - away / 170) * 0.7;
+      float3 turned = side * ((g.r - 0.5) + (g2.r - 0.5) * close) + up_ * ((g.g - 0.5) + (g2.g - 0.5) * close);
+      float3 finer = normalize(bent + turned * 1.1 * near);
+      change += ((dot(finer, ReliefSun.xyz) - dot(bent, ReliefSun.xyz)) * ReliefSun.w * 0.75 + (dot(finer, toLamp) - dot(bent, toLamp)) * lamp * 1.1 + (dot(finer, -v) - dot(bent, -v)) * 0.45);
+      bent = finer;
+      fine = ((g.a - 0.5) * 1.15 + (g2.a - 0.5) * 0.8 * close) * near;
+    }
+  }
   // gloss. Metal and stone are grey, and skin and cloth are not
   float most = max(c.r, max(c.g, c.b)), grey = saturate(1 - (most - min(c.r, min(c.g, c.b))) / max(most, 0.05) * 3.2);
   float gloss = Relief.z * (0.04 + 0.60 * grey * saturate(most * 2.4 - 0.45) * saturate(r.r * 1.6 - 0.3)) + Relief.w * 0.45;
   float shine = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp * 1.5;
   // pictures of ground are often pale and flat. What lies deeper gets darker, what is high a little brighter
   c.rgb *= 1 + (r.r - 0.55) * 0.22 * part * saturate(Relief.x * 0.6);
-  c.rgb *= light.rgb * clamp(1 + change, 0.55, 1.45) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.25);
+  c.rgb *= light.rgb * clamp(1 + change, 0.62, 1.40) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine);
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r);
   c.a *= light.a;
   return c;
@@ -1186,10 +1236,22 @@ float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD
   float3 v = normalize(p), base = c.rgb * light.rgb;
   // only what is green or yellow, not chains and fences
   float leaf = saturate((c.g - max(c.b, c.r * 0.80)) * 9), to = saturate(dot(v, ReliefSun.xyz));
-  base *= 1 + leaf * ReliefSun.w * (0.12 + 1.25 * to * to * to) * float3(1.05, 1.15, 0.55);
-  base = lerp(saturate(base), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  base *= 1 + leaf * ReliefSun.w * (0.12 + 1.25 * to * to * to) * float3(1.05, 1.12, 0.82);
+  base = saturate(base);
+  float fogged = FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x));
+  // FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
+  // A crown is a ball of leaves and no wallpaper: dark inside and below, bright where the sun gets to it. And no tree has the color of the next
+  [branch] if (Crown.w > 0) {
+    float3 o = p - Crown.xyz;
+    float far_ = length(o), r = saturate(far_ / Crown.w), day = saturate(ReliefSun.w * 1.5);
+    o /= max(far_, 1);
+    float turned = saturate(dot(o, ReliefSun.xyz) * 0.6 + 0.4), below = saturate(-dot(o, ReliefUp.xyz));
+    base *= lerp(1, lerp(0.66, 1.18, r * r) * lerp(1, lerp(0.70, 1.32, turned), day) * lerp(1, 0.78, below), 0.4 + 0.6 * leaf);
+    base *= lerp(1, lerp(float3(1.10, 0.98, 0.90), float3(0.90, 1.02, 1.00), CrownOwn.x), leaf);
+  }
+  base = lerp(saturate(base), FogColor.rgb, fogged);
   // the game cuts at one value of alpha. With noise around it, and the mean of many pictures, the edge gets soft
-  return float4(base, saturate(c.a * light.a + (Even(at) - 0.5) * 0.45 * Frame.y));
+  return float4(base, saturate(c.a * light.a + (Even(at) - 0.5) * 0.45 * Frame.y * Detail.z));
 }
 
 // Walls of caves and houses have a map with their light. Its coordinates come first, and the light that moves is added to it
@@ -1356,7 +1418,7 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
     }
     // forward: most of the light goes on in the direction that it had
     float to = dot(way, SunWay.xyz), g = 0.74, phase = (1 - g * g) / pow(max(1 + g * g - 2 * g * to, 0.01), 1.5) * 0.25;
-    beams = lerp(dot(SunColor.rgb, kLight), SunColor.rgb, 0.6) * seen / 5200 * min(phase, 1.1) * lerp(0.20, 1, saturate(4 * seen / max(full, 1) * (1 - seen / max(full, 1)))) * ShadowSet.y * saturate(ShadowSet.x) * (1 - 0.8 * Clouds.y);
+    beams = lerp(dot(SunColor.rgb, kLight), SunColor.rgb, 0.6) * seen / 5200 * min(phase, 0.55) * lerp(0.10, 1, saturate(4 * seen / max(full, 1) * (1 - seen / max(full, 1)))) * ShadowSet.y * saturate(ShadowSet.x) * (1 - 0.8 * Clouds.y);
   }
   // by day the glow drowns in the light. In rain there is more to shine on
   float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;
