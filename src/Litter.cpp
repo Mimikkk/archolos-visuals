@@ -43,8 +43,11 @@ static const float kA = 0.5257311f, kB = 0.8506508f;
 static const float kBall[12][3] = { { -kA, 0, kB }, { kA, 0, kB }, { -kA, 0, -kB }, { kA, 0, -kB }, { 0, kB, kA }, { 0, kB, -kA }, { 0, -kB, kA }, { 0, -kB, -kA }, { kB, kA, 0 }, { -kB, kA, 0 }, { kB, -kA, 0 }, { -kB, -kA, 0 } };
 static const BYTE kSides[60] = { 0, 4, 1, 0, 9, 4, 9, 5, 4, 4, 5, 8, 4, 8, 1, 8, 10, 1, 8, 3, 10, 5, 3, 8, 5, 2, 3, 2, 7, 3, 7, 10, 3, 7, 6, 10, 7, 11, 6, 11, 0, 6, 0, 1, 6, 6, 1, 10, 9, 0, 11, 9, 11, 2, 9, 2, 5, 7, 2, 11 };
 
+void Litter_Again(unsigned key) { const auto it = g_heaps.find(key); if (it != g_heaps.end()) it->second.ready = false; }
 static void Strew(IDirect3DDevice9* device, Heap& heap, int cx, int cz) {
   heap.ready = true;
+  Clear(heap);
+  heap.count = heap.triangles = 0;
   static std::vector<LitterGround> ground;
   Scene_Litter(cx, cz, ground);
   static std::vector<LitterPoint> points;
@@ -100,6 +103,22 @@ static void Strew(IDirect3DDevice9* device, Heap& heap, int cx, int cz) {
         }
         for (int q : { 0, 1, 2, 0, 2, 3 }) corners.push_back((WORD)(first + q));
       }
+    }
+  }
+  // rubble at the foot of rocks: small pieces everywhere, large ones now and then
+  if (const auto* feet = Rock_Feet((unsigned)(cx + 32768) << 16 | (unsigned)(cz + 32768) & 0xFFFF)) for (const RockFoot& r : *feet) {
+    if (r.top) continue;
+    const int many = (int)(Any() * 3.2f);
+    for (int i = 0; i < many && points.size() < 65000; i++) {
+      const float kind = Any(), size = kind < 0.72f ? 2.5f + 5 * Any() : kind < 0.95f ? 8 + 9 * Any() : 17 + 15 * Any(), out = 14 + 70 * Any() * Any(), along = (Any() - 0.5f) * 30;
+      const float at[3] = { r.at[0] + r.out[0] * out - r.out[1] * along, r.at[1] - out * 0.05f, r.at[2] + r.out[1] * out + r.out[0] * along }, own = Any(), turn = Any() * 6.2831853f, c = cosf(turn), k = sinf(turn), flat = 0.55f + 0.40f * Any(), long_ = 0.70f + 0.6f * Any(), bright = 0.75f + 0.5f * Any();
+      const WORD first = (WORD)points.size();
+      const DWORD tone = Pack(0.36f * bright, 0.315f * bright, 0.245f * bright, r.light);
+      for (const auto& v : kBall) {
+        const float s = size * (0.66f + 0.60f * Any()), x = v[0] * s * long_, y = v[1] * s * flat, z = v[2] * s;
+        points.push_back({ at[0] + x * c - z * k, at[1] + y + size * flat * 0.22f, at[2] + x * k + z * c, Pack((v[0] * c - v[2] * k) * 0.5f + 0.5f, v[1] / flat * 0.35f + 0.5f, (v[0] * k + v[2] * c) * 0.5f + 0.5f, 0.35f + v[1] * 0.65f), Pack(0, 0, 0, own), tone });
+      }
+      for (BYTE side : kSides) corners.push_back(first + side);
     }
   }
   // a third of the square is enough for a whole forest

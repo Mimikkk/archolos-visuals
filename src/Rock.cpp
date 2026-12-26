@@ -26,6 +26,8 @@ struct RockBatch { const void* picture; int kind, block; UINT from, count; float
 struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
 static std::unordered_map<unsigned, RockCell> g_rock;
 static unsigned g_rockWorld = 0;
+static std::unordered_map<unsigned, std::vector<RockFoot>> g_feet;
+const std::vector<RockFoot>* Rock_Feet(unsigned key) { const auto it = g_feet.find(key); return it == g_feet.end() ? nullptr : &it->second; }
 static IDirect3DVertexDeclaration9* g_rockLayout = nullptr;
 // patterns: a triangle in so many steps
 static const int kLevels = 7, kSteps[kLevels] = { 64, 32, 16, 8, 4, 2, 1 };
@@ -74,12 +76,12 @@ static DWORD PackTurned(const float n[3], float light) {
 }
 
 // Building a square takes up to 40 ms. The game only copies the polygons, another thread builds, and the game takes what is ready
-struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; float low[3], high[3]; };
+struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<RockPiece> pieces; std::vector<RockBatch> batches; std::vector<RockFoot> feet; float low[3], high[3]; };
 static void BuildRock(RockJob& cell) {
   const int cx = cell.x, cz = cell.z;
   static std::vector<RockTriangle> from, todo;
   static std::vector<float> obstacles, water;
-  Scene_Rock(cell.from, from, obstacles, water);
+  Scene_Rock(cell.from, from, obstacles, water, cell.feet);
   if (from.empty()) return;
   static std::unordered_map<unsigned long long, std::vector<float>> boxes;
   boxes.clear();
@@ -200,11 +202,11 @@ static DWORD WINAPI RockThread(void*) {
 bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   const unsigned world = Scene_World();
   if (!world || !MakePatterns(device)) return false;
-  if (world != g_rockWorld) { for (auto& c : g_rock) Drop(c.second.pieces); g_rock.clear(); g_rockWorld = world; }
+  if (world != g_rockWorld) { for (auto& c : g_rock) Drop(c.second.pieces); g_rock.clear(); g_feet.clear(); g_rockWorld = world; }
   const int cx = (int)floorf(place.world[0][3] / kCell), cz = (int)floorf(place.world[2][3] / kCell);
   for (auto it = g_rock.begin(); it != g_rock.end();) {
     const int x = (int)(it->first >> 16) - 32768, z = (int)(it->first & 0xFFFF) - 32768;
-    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); it = g_rock.erase(it); } else ++it;
+    if (std::max(abs(x - cx), abs(z - cz)) > kRockCells + 1) { Drop(it->second.pieces); g_feet.erase(it->first); it = g_rock.erase(it); } else ++it;
   }
   static HANDLE thread = CreateThread(nullptr, 0, RockThread, nullptr, 0, nullptr);
   if (!thread) return false;
@@ -215,6 +217,8 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
     { std::lock_guard<std::mutex> hold(g_lock); if (g_done.empty()) break; job = std::move(g_done.front()); g_done.pop_front(); }
     const auto cell = g_rock.find(job->key);
     if (job->world != world || cell == g_rock.end() || job->pieces.empty()) continue;
+    // only near squares have grass and stones, and a square that is new gets its feet from here
+    if (!job->feet.empty()) { g_feet[job->key] = std::move(job->feet); Grass_Again(job->key); Litter_Again(job->key); }
     const UINT bytes = (UINT)(job->pieces.size() * sizeof(RockPiece));
     void* to = nullptr;
     RockCell& c = cell->second;

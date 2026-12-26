@@ -39,8 +39,11 @@ void Grass_Drop() {
 static unsigned g_seed = 1;
 static float Chance() { g_seed = g_seed * 1664525u + 1013904223u; return (g_seed >> 8) / 16777216.0f; }
 
+void Grass_Again(unsigned key) { const auto it = g_fields.find(key); if (it != g_fields.end()) it->second.ready = false; }
 static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
   field.ready = true;
+  Drop(field.buffer);
+  field.tufts = field.far_ = 0;
   static std::vector<GrassGround> ground;
   Scene_Grass(cx, cz, ground);
   static std::vector<Standing> things;
@@ -72,12 +75,26 @@ static void Plant(IDirect3DDevice9* device, Field& field, int cx, int cz) {
       const float kind = Chance(), light = g.light[0] + (g.light[1] - g.light[0]) * s + (g.light[2] - g.light[0]) * t;
       if (taken) continue;
       // 0 = meadow, 1 = high with ears, 2 = forest floor, 3 = dry
-      const int which = g.forest ? (kind < 0.72f ? 2 : 0) : kind < 0.74f ? 0 : kind < 0.93f ? 1 : 3;
+      // Plants stand in groups. 4 = fern, 5 = broad leaves, 6 = flowers, 7 = nettles
+      const float group = 0.5f + 0.5f * sinf(at[0] / 310 + 2.1f * sinf(at[2] / 430)) * sinf(at[2] / 270 + 1.7f * sinf(at[0] / 520 + 1)), special = Chance();
+      int which = g.forest ? (kind < 0.72f ? 2 : 0) : kind < 0.74f ? 0 : kind < 0.93f ? 1 : 3;
+      if (special < 0.02f + 0.16f * group * group * group) which = g.forest ? (kind < 0.55f ? 4 : kind < 0.85f ? 5 : 7) : kind < 0.55f ? 6 : kind < 0.85f ? 5 : 7;
       const DWORD tone = D3DCOLOR_COLORVALUE(g.color[0], g.color[1], g.color[2], std::clamp(light, 0.0f, 1.0f));
       for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) {
         const DWORD way = (DWORD)(fmodf(turn / 6.2831853f + card * 0.27f, 1.0f) * 255);
         corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(0, way, (DWORD)(chance * 255), corner + 4 * which), tone });
       }
+    }
+  }
+  // where rock and ground meet, and on its upper edge
+  if (const auto* feet = Rock_Feet((unsigned)(cx + 32768) << 16 | (unsigned)(cz + 32768) & 0xFFFF)) for (const RockFoot& r : *feet) {
+    const int many = r.top ? 3 : Chance() < 0.55f ? 2 : 1;
+    for (int i = 0; i < many && corners.size() < 480000; i++) {
+      const float out = r.top ? -28 + 40 * Chance() : 22 + 75 * Chance() * Chance(), chance = Chance(), turn = Chance(), kind = Chance(), along = (Chance() - 0.5f) * 26;
+      const float at[3] = { r.at[0] + r.out[0] * out - r.out[1] * along, r.at[1] - (r.top ? 3 : 4), r.at[2] + r.out[1] * out + r.out[0] * along };
+      const int which = r.top ? (kind < 0.55f ? 0 : 1) : kind < 0.20f ? 4 : kind < 0.36f ? 5 : kind < 0.42f ? 7 : kind < 0.75f ? 2 : 0;
+      const DWORD tone = D3DCOLOR_COLORVALUE(0.30f, 0.32f, 0.16f, std::clamp(r.light, 0.0f, 1.0f));
+      for (int card = 0; card < 2; card++) for (DWORD corner = 0; corner < 4; corner++) corners.push_back({ at[0], at[1], at[2], D3DCOLOR_ARGB(0, (DWORD)(fmodf(turn + card * 0.27f, 1.0f) * 255), (DWORD)(chance * 255), corner + 4 * which), tone });
     }
   }
   field.tufts = (UINT)corners.size() / 8;

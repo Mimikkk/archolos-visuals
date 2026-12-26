@@ -1,12 +1,13 @@
 """Paints the tufts of grass. python grass.py <folder with PIL and numpy> -> grass.png to look at and grass.dxt (width, height, levels,
-then all levels as DXT5), which the build puts into the DLL. Four tufts side by side: meadow, high meadow, forest floor, dry"""
+then all levels as DXT5), which the build puts into the DLL. Eight pictures: meadow, high meadow, forest
+floor, dry, and below them fern, broad leaves, flowers, nettles"""
 import sys
 if len(sys.argv) > 1: sys.path.insert(0, sys.argv[1])
 import numpy as np
 from PIL import Image, ImageDraw
 
 rng = np.random.default_rng(11)
-W, H, S = 1024, 256, 4   # four pictures of 256 x 256, painted four times as large
+W, H, S = 1024, 512, 4   # eight pictures of 256 x 256, painted four times as large
 
 def blade(d, x, high, lean, bend, wide, color, y0=1.0):
     """a blade: a curve that gets thinner. Lighter to the tip and along one side"""
@@ -51,6 +52,37 @@ def tuft(kind):
             for k in range(3): leaf(d, cx[-1], cy[-1], .036, .013, k * 2.09 + r(), np.array([104, 126, 60]) * (.8 + .3 * r()))
     return im.resize((256, 256), Image.BOX)
 
+def plant(kind):
+    """what stands between the grass"""
+    im = Image.new('RGBA', (256 * S, 256 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im); r = rng.random
+    if kind == 0:   # fern: fronds in a circle, each with leaves that get shorter
+        for i in range(11):
+            out = -1 + 2 * (i * 7 % 11) / 10; back = .60 + .5 * i / 11
+            cx, cy = blade(d, .5 + out * .03, .62 + .26 * r() - .18 * abs(out), out * .24, out * .30 + (r() - .5) * .1, .0045, np.array([92, 98, 50]) * back)
+            for k in range(1, 15):
+                turn = np.arctan2(cy[k - 1] - cy[k], cx[k] - cx[k - 1]); long = .125 * np.sin(np.pi * min(1, (k + 2) / 16.5)) ** .8
+                for side in (-1, 1): leaf(d, cx[k], cy[k], long, .0135, turn + side * 1.12, np.array([84, 112, 48]) * back * (.72 + .035 * k + .10 * side))
+    if kind == 1:   # broad leaves close to the ground
+        for i in range(15):
+            out = -1 + 2 * (i * 4 % 15) / 14; back = .58 + .5 * i / 15; turn = np.pi / 2 - out * 1.05 + (r() - .5) * .3; long = .26 + .20 * r(); wide = .055 + .03 * r(); c = np.array([92, 118, 52]) * back
+            x0, y0 = .5 + out * .06, 1 - .02 * r(); cs, sn = np.cos(turn), np.sin(turn)
+            leaf(d, x0 + cs * .05, y0 - sn * .05, long, wide, turn, c); leaf(d, x0 + cs * .07, y0 - sn * .07, long * .92, wide * .52, turn + .035, c * 1.16)
+            blade(d, x0, sn * (long + .02), cs * (long + .02), 0, .004, c * 1.35, y0)
+    if kind == 2:   # flowers of the meadow: white ones and yellow ones
+        for i in range(26): blade(d, .5 + (r() - .5) * .5, .22 + .28 * r(), (r() - .5) * .22, (r() - .5) * .3, .0065, np.array([104, 122, 58]) * (.6 + .5 * i / 26))
+        for i in range(12):
+            cx, cy = blade(d, .5 + (r() - .5) * .52, .42 + .34 * r(), (r() - .5) * .2, (r() - .5) * .16, .003, (108, 124, 60)); x, y = cx[-1], cy[-1]; white = i % 3 != 0; size = .030 if white else .022
+            for k in range(9): leaf(d, x, y, size, .008, k * .698 + r() * .3, np.array([226, 224, 208] if white else [214, 178, 44]) * (.85 + .15 * r()))
+            for k in range(6): leaf(d, x, y, .011, .006, k * 1.05, (196, 150, 40) if white else (176, 128, 30))
+    if kind == 3:   # nettles and high herbs: upright, leaves in pairs
+        for i in range(9):
+            back = .56 + .5 * i / 9; cx, cy = blade(d, .5 + (i * 5 % 9 - 4) * .058, .62 + .32 * r(), (r() - .5) * .14, (r() - .5) * .14, .0055, np.array([88, 98, 50]) * back)
+            for k in range(3, 15):
+                long = .095 * (1.15 - k / 17)
+                for side in (-1, 1): leaf(d, cx[k], cy[k], long, .021 * (1.1 - k / 20), np.pi / 2 + side * (1.35 - .03 * k) + (r() - .5) * .2, np.array([82, 112, 50]) * back * (.70 + .035 * k + .1 * side))
+            for k in range(10): leaf(d, cx[-1], cy[-1] + .012 * k, .018, .006, np.pi / 2 + (1 if k % 2 else -1) * .9, np.array([128, 120, 86]) * back)
+    return im.resize((256, 256), Image.BOX)
+
 def bleed(a):
     """colors run out into the empty pixels, or the edges would get dark seams"""
     c = a[..., :3] * (a[..., 3:4] > 0.02); w = (a[..., 3] > 0.02).astype(float)
@@ -77,7 +109,9 @@ def dxt5(im):
     out['i'] = (ix << (np.arange(16, dtype=np.uint64) * 2)).sum(1); return out.tobytes()
 
 if __name__ == '__main__':
-    a = np.concatenate([bleed(np.asarray(tuft(k)).astype(float) / 255) for k in range(4)], 1); a[-1, :, 3] = 0
+    rows = [np.concatenate([bleed(np.asarray(what(k)).astype(float) / 255) for k in range(4)], 1) for what in (tuft, plant)]
+    for r in rows: r[-1, :, 3] = 0; r[:2, :, 3] = 0
+    a = np.concatenate(rows, 0)
     Image.fromarray((np.clip(a, 0, 1) * 255).astype(np.uint8), 'RGBA').save('grass.png', optimize=True)
     levels = [a * 255]
     while min(levels[-1].shape[:2]) > 8:

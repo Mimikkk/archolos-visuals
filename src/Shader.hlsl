@@ -564,7 +564,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
-  float high = (kind == 1 ? 66 : kind == 2 ? 50 : kind == 3 ? 52 : 52) * lerp(0.60, 1.15, k.z) * lerp(0.62, 1.12, patch_) * GrassSet.y * small, wide = high * 0.56;
+  float high = (kind == 1 ? 72 : kind == 2 ? 50 : kind == 3 ? 58 : kind == 4 ? 86 : kind == 5 ? 60 : kind == 6 ? 56 : kind == 7 ? 98 : 50) * lerp(0.48, 1.30, k.z) * lerp(0.60, 1.25, patch_) * GrassSet.y * small, wide = high * 0.56;
   float s, co;
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
@@ -587,12 +587,15 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float A = View.y / (View.y - View.x);
   // one that has sunk is not drawn
   o = small <= 0 || FromWorld(root.xyz - eye).z < 5 ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
-  t = float4((kind + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, 1 - k.y * 0.985, k.y, p.z);
+  // two rows of four pictures
+  float row = kind > 3.5 ? 1 : 0;
+  t = float4((kind - row * 4 + lerp(0.012, 0.988, k.x * 0.5 + 0.5)) / 4, (row + 1 - k.y * 0.985) * 0.5, k.y, p.z);
   // the tone of the ground, not its darkness: a picture of grass is dark because it shows the shade between the blades
   float3 ground = max(tone.rgb, 0.02);
   float l = dot(ground, kLight);
   c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
     * lerp(float3(1.09, 0.98, 0.80), float3(0.88, 1.0, 0.94), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
+  if (kind > 3.5) c.rgb *= float3(0.80, 0.72, 0.74);
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 }
 float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
@@ -874,6 +877,8 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float which = smoothstep(0.40, 0.60, InSpace(w / 230));
   float size = which > Even(dot_ + 37) ? 1 / 760.0 : 1 / 330.0;
   float3 mean = tex2Dlod(Picture, float4(uv, 0, 12)).rgb;
+  // a picture that is green or yellow as a whole: soil and grass on the rock
+  float soil = saturate((mean.g - max(mean.r * 0.86, mean.b * 1.35)) * 16);
   float3 c1 = tex2Dgrad(Picture, q * size, qx * size, qy * size).rgb, soft1 = tex2Dlod(Picture, float4(q * size, 0, 3.4)).rgb;
   float3 grain = (c1 + 0.05) / (soft1 + 0.05);
   float nearer = saturate(1.6 - away / 420);
@@ -889,10 +894,15 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float green = saturate((around.g - max(around.r * 0.97, around.b * 1.15)) * 14);
   // on what looks up it gets the color of the grass around it, and a steep wall is bare
   float grows = green * smoothstep(0.24, 0.50, formed.y + (InSpace(w / 40 + 3) - 0.5) * 0.35);
-  painted = lerp(dot(painted, kLight) * float3(0.86, 1.0, 0.48), painted, 0.25) * float3(0.80, 0.92, 0.80);
+  painted = lerp(dot(painted, kLight) * float3(0.66, 1.0, 0.52), painted, 0.18) * 0.90;
   paint = lerp(paint, painted, grows);
   paint = lerp(paint, dot(paint, kLight) * float3(1.12, 1.0, 0.84), (green - grows) * 0.8);
   green = grows;
+  float top = soil * smoothstep(0.30, 0.62, formed.y + (InSpace(w / 55 + 6) - 0.5) * 0.4);
+  paint = lerp(paint, dot(paint, kLight) * float3(0.66, 1.02, 0.50), top * 0.88);
+  paint = lerp(paint, lerp(dot(paint, kLight), paint, 0.50), soil * (1 - top) * 0.8);
+  // the light of the game is yellow enough
+  paint *= float3(0.93, 1.0, 1.10);
   // from close by: stone has a grain of its own
   float close = saturate(1.4 - away / 750);
   float2 fine = 0;

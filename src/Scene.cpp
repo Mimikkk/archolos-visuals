@@ -164,7 +164,7 @@ void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
     for (auto& n : names) if (n.second.first > 20) Log("TEST ground %d %d: %.0f m2, %.0f above the sea, %s", x, z, n.second.first, n.second.second, n.first.c_str());
   }
   for (zCPolygon* p : cell->second) {
-    const Growth grows = fabsf(p->polyPlane.normal[1]) > 0.72f && !p->flags.sectorPoly ? Dense(p->material) : Growth{};
+    const Growth grows = fabsf(p->polyPlane.normal[1]) > 0.58f && !p->flags.sectorPoly ? Dense(p->material) : Growth{};
     if (grows.dense <= 0) continue;
     const zCOLOR color = p->material->color;
     for (int i = 2; i < p->polyNumVert; i++) {
@@ -319,7 +319,7 @@ unsigned long long Between(unsigned long long a, unsigned long long b) { return 
 unsigned long long Box(Vec v, float size) { return (unsigned long long)((int)floorf(v.x / size) & 0xFFFFF) << 40 | (unsigned long long)((int)floorf(v.y / size) & 0xFFFFF) << 20 | (unsigned long long)((int)floorf(v.z / size) & 0xFFFFF); }
 }
 // rock joins rock, and walls join walls
-static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool walls) {
+static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool walls, std::vector<RockFoot>& feet) {
   auto ours = [&](const RockSource::Polygon& p) { return p.kind && (p.kind != SHAPE_ROCK) == walls; };
   bool any = false;
   for (int i = 0; i < from.own && !any; i++) any = ours(from.polygons[i]);
@@ -411,6 +411,16 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
       // 3: it goes on as something else that is steep as well
       edges[i] = low && e.ground ? 2 : low && level && !walls && e.other ? 3 : low && level && !walls && e.rock < 2 ? 2 : e.rock > 1 || (walls && !e.other) ? 0 : 1;
     }
+    // steep rock and even ground meet here: the place for rubble, ferns and grass
+    if (!walls && fabsf(p.n[1]) < 0.75f) for (int i = 0; i < count; i++) {
+      const Vec a = At(points[i]), b = At(points[(i + 1) % count]);
+      const Edge& e = known[Between(Spot(a), Spot(b))];
+      const float l = Length(b - a);
+      if (!e.ground || l < 1) continue;
+      const bool top = (a.y + b.y) / 2 > middle;
+      const float h = std::max(sqrtf(p.n[0] * p.n[0] + p.n[2] * p.n[2]), 0.01f);
+      for (float s = 12; s < l; s += 25) { const Vec at = a + (b - a) * (s / l); feet.push_back({ { at.x, at.y, at.z }, { p.n[0] / h, p.n[2] / h }, points[i].light + (points[(i + 1) % count].light - points[i].light) * (s / l), top }); }
+    }
     for (int i = 0; i < count; i++) { const int a = edges[i], b = edges[(i + count - 1) % count]; points[i].rim = a == 1 || b == 1 ? 1 : a == 3 || b == 3 ? 3 : a == 2 || b == 2 ? 2 : 0; }
     RockTriangle t{};
     t.picture = p.picture;
@@ -426,12 +436,13 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
     for (int i = 0; i < count; i++) { t.p[0] = points[i]; t.p[1] = points[(i + 1) % count]; t.p[2] = m; t.edge[0] = edges[i]; t.edge[1] = t.edge[2] = 0; out.push_back(t); }
   }
 }
-void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water) {
+void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles, std::vector<float>& water, std::vector<RockFoot>& feet) {
   out.clear();
   obstacles.clear();
   water.clear();
-  Shapes(from, out, false);
-  Shapes(from, out, true);
+  feet.clear();
+  Shapes(from, out, false, feet);
+  Shapes(from, out, true, feet);
   // what must stay free
   for (const auto& p : from.polygons) {
     // ground may lie in front of a wall
