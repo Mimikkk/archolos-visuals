@@ -9,7 +9,6 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <string>
-#include "Shader.h"
 #include "Visuals.h"
 
 namespace ENGINE {

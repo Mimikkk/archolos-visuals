@@ -17,7 +17,6 @@
 #include <unordered_map>
 #include <vector>
 #include <tlhelp32.h>
-#include "Shader.h"
 #include "Shadow.h"
 #include "Scene.h"
 #include "Profile.h"
@@ -30,13 +29,16 @@ template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr;
 static IDirect3DDevice9* g_device = nullptr;
 static bool g_searched = false, g_broken = false, g_is11 = false;
 
-static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {};
+static IDirect3DTexture9* g_copy = nullptr, * g_smooth = nullptr, * g_small[2] = {}, * g_corner[2] = {}, * g_ground = nullptr, * g_bottom = nullptr, * g_clouds = nullptr, * g_half = nullptr, * g_noise = nullptr, * g_air = nullptr, * g_fire[2] = {}, * g_meter[2] = {};
+// which of the two was written last, and when
+static int g_meterNow = 0;
+static ULONGLONG g_meterTime = 0;
 // The depth map. A normal one cannot be read, so the game draws into this one instead of its own
 static IDirect3DTexture9* g_depth = nullptr;
 static IDirect3DSurface9* g_depthSurface = nullptr, * g_gameDepth = nullptr;
 static bool g_noDepth = false;
 // the shadow map of the sun, for the dust. Belongs to Shadow.cpp
-static IDirect3DTexture9* g_sunMap = nullptr;
+static IDirect3DTexture9* g_sunMap = nullptr, * g_sunMapFar = nullptr;
 // With MSAA the game keeps its own depth map, and a copy with one sample for each pixel is made whenever the shaders need it
 static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
@@ -45,8 +47,8 @@ static IDirect3DVertexShader9* g_vs = nullptr;
 static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark" };
 enum { VS_SHADOW, VS_GRASS, VS_SPARK, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -74,7 +76,8 @@ static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE st
 // ================================================================ relief
 // The heights of a texture are made on the graphics card when it is seen for the first time. The renderer may put another picture into
 // the same texture later, so they are made again from time to time, one texture in each picture
-struct Heights { IDirect3DTexture9* texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
+// source: the texture of the game itself, held as long as its heights are, or its address could belong to something else
+struct Heights { IDirect3DTexture9* source = nullptr, * texture = nullptr; UINT width = 0, height = 0; D3DFORMAT format = D3DFMT_UNKNOWN; unsigned seen = 0; bool useless = false; };
 static std::unordered_map<IDirect3DTexture9*, Heights> g_heights;
 static std::vector<IDirect3DTexture9*> g_wanted;
 static unsigned g_picture = 0;
@@ -83,7 +86,7 @@ static bool g_fastRelief = false;
 static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4] = { 0, 0, 0, 1 }, g_reliefUp[4] = { 0, 1, 0, 0 };
 
 static void DropHeights() {
-  for (auto& h : g_heights) Drop(h.second.texture);
+  for (auto& h : g_heights) { Drop(h.second.texture); Drop(h.second.source); }
   g_heights.clear();
   for (auto*& t : g_wanted) Drop(t);
   g_wanted.clear();
@@ -149,6 +152,19 @@ static void Kind(int kind) {
   Set(true, 1, D3DSAMP_MIPMAPLODBIAS, 0);
 }
 
+// The shader of the relief has to add the fog by itself. The game changes it between one thing and the next, so it is asked for each drawing:
+// with the numbers of an earlier moment, rocks in the distance were black in the red sky of the evening
+static void ReliefFog() {
+  DWORD fog = 0, color = 0, start = 0, end = 0, way = 0;
+  g_device->GetRenderState(D3DRS_RANGEFOGENABLE, &way);
+  g_device->GetRenderState(D3DRS_FOGENABLE, &fog);
+  g_device->GetRenderState(D3DRS_FOGCOLOR, &color);
+  g_device->GetRenderState(D3DRS_FOGSTART, &start);
+  g_device->GetRenderState(D3DRS_FOGEND, &end);
+  const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end, way ? 1.0f : 0.0f, 0 };
+  g_device->SetPixelShaderConstantF(60, numbers, 2);
+}
+
 // true: the shader is set, and the drawing has to be followed by ReliefOff
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
@@ -177,6 +193,7 @@ static bool ReliefOn() {
     D3DSURFACE_DESC d{};
     texture->GetLevelDesc(0, &d);
     Heights& h = g_heights[texture];
+    if (!h.source) { texture->AddRef(); h.source = texture; }
     if (!h.texture || h.width != d.Width || h.height != d.Height || h.format != d.Format) {
       if (!h.useless && g_wanted.size() < 64) {
         bool waits = false;
@@ -193,7 +210,7 @@ static bool ReliefOn() {
       g_device->SetTexture(1, h.texture);
       g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? RELIEFFAST : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
-      if (g_fastRelief) g_device->SetPixelShaderConstantF(62, size, 1);
+      if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); }
     }
     h.seen = g_picture;
   }
@@ -233,16 +250,6 @@ void Post_Relief(float depth, float gloss, float wet) {
   if (on) {
     const float numbers[16] = { depth, 2600, gloss, wet, g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
     g_device->SetPixelShaderConstantF(0, numbers, 4);
-  }
-  if (on && g_fastRelief) {
-    DWORD fog = 0, color = 0, start = 0, end = 0, way = 0;
-    g_device->GetRenderState(D3DRS_RANGEFOGENABLE, &way);
-    g_device->GetRenderState(D3DRS_FOGENABLE, &fog);
-    g_device->GetRenderState(D3DRS_FOGCOLOR, &color);
-    g_device->GetRenderState(D3DRS_FOGSTART, &start);
-    g_device->GetRenderState(D3DRS_FOGEND, &end);
-    const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end, way ? 1.0f : 0.0f, 0 };
-    g_device->SetPixelShaderConstantF(60, numbers, 2);
   }
   if (!on && was) Kind(0);
 }
@@ -290,13 +297,13 @@ static void DropTextures() {
   Drop(g_depth);
   Drop(g_gameDepth);
   Drop(g_manySamples);
-  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1] }) Drop(*t);
+  for (auto t : { &g_copy, &g_smooth, &g_small[0], &g_small[1], &g_corner[0], &g_corner[1], &g_ground, &g_bottom, &g_clouds, &g_half, &g_noise, &g_air, &g_fire[0], &g_fire[1], &g_meter[0], &g_meter[1] }) Drop(*t);
   g_size = {};
   DropHeights();
   Shadow_Drop();
   Grass_Drop();
   Sparks_Drop();
-  g_sunMap = nullptr;
+  g_sunMap = g_sunMapFar = nullptr;
   Profile_Drop();
 }
 
@@ -369,30 +376,97 @@ static bool Fail(const char* what, HRESULT hr) {
 std::string ShaderSource() {
   char exe[MAX_PATH] = {};
   GetModuleFileNameA(nullptr, exe, MAX_PATH);
-  std::string path = exe, source = kShader;
+  HMODULE module = nullptr;
+  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&ShaderSource, &module);
+  // 10 = RT_RCDATA
+  const HRSRC found = FindResourceA(module, "SHADER", MAKEINTRESOURCEA(10));
+  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
+  std::string path = exe, source;
+  if (loaded) source.assign((const char*)LockResource(loaded), SizeofResource(module, found));
   path = path.substr(0, path.find_last_of("/\\") + 1) + "zVisuals.hlsl";
   std::ifstream file(path, std::ios::binary);
   if (file) { source.assign(std::istreambuf_iterator<char>(file), {}); Log("shader from %s", path.c_str()); }
   return source;
 }
 
-// Compiling takes two seconds. A thread does it while the game starts, so that nothing stands still later
-struct Code { ID3DBlob* blob = nullptr; HRESULT hr = E_FAIL; std::string errors; };
+// Compiling takes up to fifteen seconds on one core. Several threads do it while the game starts, and the result is kept in a file, so that
+// from the second start on nothing has to be compiled at all
+struct Code { std::vector<BYTE> bytes; HRESULT hr = E_FAIL; std::string errors; };
 static const int kAll = SHADERS + 1 + MORE_VS;
 static Code g_code[kAll];
 static HANDLE g_compiler = nullptr;
-static DWORD WINAPI CompileAll(void*) {
-  HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
-  auto compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
-  const std::string source = ShaderSource();
-  for (int i = 0; i < kAll; i++) {
+static std::string g_source;
+static pD3DCompile g_compile = nullptr;
+static volatile LONG g_nextCode = -1;
+
+static std::string CachePath() {
+  char exe[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, exe, MAX_PATH);
+  const std::string s = exe;
+  return s.substr(0, s.find_last_of("/\\") + 1) + "zVisuals.cache";
+}
+// FNV-1a over everything that the compiler sees
+static unsigned long long Fingerprint() {
+  unsigned long long h = 14695981039346656037ull;
+  auto add = [&](const char* p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ (BYTE)p[i]) * 1099511628211ull; };
+  add(g_source.data(), g_source.size());
+  for (const char* n : kPixelShaders) add(n, strlen(n) + 1);
+  for (const char* n : kVertexShaders) add(n, strlen(n) + 1);
+  return h;
+}
+static bool ReadCache(unsigned long long key) {
+  std::ifstream in(CachePath(), std::ios::binary);
+  unsigned long long found = 0;
+  if (!in.read((char*)&found, sizeof(found)) || found != key) return false;
+  for (Code& c : g_code) {
+    unsigned size = 0;
+    if (!in.read((char*)&size, sizeof(size)) || size < 8 || size > 1 << 20) return false;
+    c.bytes.resize(size);
+    if (!in.read((char*)c.bytes.data(), size)) return false;
+    c.hr = S_OK;
+  }
+  return true;
+}
+static void WriteCache(unsigned long long key) {
+  for (const Code& c : g_code) if (FAILED(c.hr)) return;
+  std::ofstream out(CachePath(), std::ios::binary | std::ios::trunc);
+  out.write((const char*)&key, sizeof(key));
+  for (const Code& c : g_code) {
+    const unsigned size = (unsigned)c.bytes.size();
+    out.write((const char*)&size, sizeof(size));
+    out.write((const char*)c.bytes.data(), size);
+  }
+}
+static DWORD WINAPI CompileSome(void*) {
+  for (LONG i; (i = InterlockedIncrement(&g_nextCode)) < kAll;) {
     Code& c = g_code[i];
-    if (!compile) { c.errors = "d3dcompiler_47.dll is missing"; continue; }
-    ID3DBlob* errors = nullptr;
-    c.hr = compile(source.data(), source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &c.blob, &errors);
+    ID3DBlob* blob = nullptr, * errors = nullptr;
+    c.hr = g_compile(g_source.data(), g_source.size(), "zVisuals.hlsl", nullptr, nullptr, i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], i == RELIEF ? "ps_2_a" : i < SHADERS ? "ps_3_0" : "vs_3_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    if (SUCCEEDED(c.hr) && blob) c.bytes.assign((BYTE*)blob->GetBufferPointer(), (BYTE*)blob->GetBufferPointer() + blob->GetBufferSize());
     if (FAILED(c.hr) && errors) c.errors = (const char*)errors->GetBufferPointer();
+    Drop(blob);
     Drop(errors);
   }
+  return 0;
+}
+static DWORD WINAPI CompileAll(void*) {
+  const ULONGLONG start = GetTickCount64();
+  g_source = ShaderSource();
+  const unsigned long long key = Fingerprint();
+  if (ReadCache(key)) { Log("shaders: from the file, %u ms", (unsigned)(GetTickCount64() - start)); return 0; }
+  HMODULE dll = LoadLibraryA("d3dcompiler_47.dll");
+  g_compile = dll ? (pD3DCompile)GetProcAddress(dll, "D3DCompile") : nullptr;
+  if (!g_compile) { for (Code& c : g_code) { c.hr = E_FAIL; c.errors = "d3dcompiler_47.dll is missing"; } return 0; }
+  SYSTEM_INFO info{};
+  GetSystemInfo(&info);
+  const int count = std::clamp((int)info.dwNumberOfProcessors - 2, 1, 8);
+  HANDLE threads[8] = {};
+  for (int i = 0; i < count; i++) threads[i] = CreateThread(nullptr, 16 << 20, CompileSome, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+  for (int i = 0; i < count; i++) if (threads[i]) { WaitForSingleObject(threads[i], INFINITE); CloseHandle(threads[i]); }
+  // what no thread could be made for
+  CompileSome(nullptr);
+  WriteCache(key);
+  Log("shaders: compiled by %d threads, %u ms", count, (unsigned)(GetTickCount64() - start));
   return 0;
 }
 void Post_Start() { g_compiler = CreateThread(nullptr, 16 << 20, CompileAll, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr); }
@@ -403,14 +477,17 @@ static bool Compile() {
     Code& c = g_code[i];
     HRESULT hr = c.hr;
     if (FAILED(hr)) Log("%s: %s", i < SHADERS ? kPixelShaders[i] : kVertexShaders[i - SHADERS], c.errors.c_str());
-    else if (i < SHADERS) hr = g_device->CreatePixelShader((const DWORD*)c.blob->GetBufferPointer(), &g_ps[i]);
-    else hr = g_device->CreateVertexShader((const DWORD*)c.blob->GetBufferPointer(), i == SHADERS ? &g_vs : &g_moreVs[i - SHADERS - 1]);
+    else if (i < SHADERS) hr = g_device->CreatePixelShader((const DWORD*)c.bytes.data(), &g_ps[i]);
+    else hr = g_device->CreateVertexShader((const DWORD*)c.bytes.data(), i == SHADERS ? &g_vs : &g_moreVs[i - SHADERS - 1]);
     if (FAILED(hr)) return Fail("compile", hr);
   }
   const D3DVERTEXELEMENT9 layout[] = { { 0, 0, D3DDECLTYPE_FLOAT4, 0, D3DDECLUSAGE_POSITION, 0 }, { 0, 16, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_TEXCOORD, 0 }, D3DDECL_END() };
   const HRESULT hr = g_device->CreateVertexDeclaration(layout, &g_layout);
   return SUCCEEDED(hr) || Fail("vertex layout", hr);
 }
+
+// the picture of a texture. Its texture keeps it alive
+static IDirect3DSurface9* Top(IDirect3DTexture9* t) { IDirect3DSurface9* s = nullptr; if (SUCCEEDED(t->GetSurfaceLevel(0, &s))) s->Release(); return s; }
 
 static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (g_copy && d.Width == g_size.Width && d.Height == g_size.Height && d.Format == g_size.Format) return true;
@@ -424,6 +501,8 @@ static bool MakeTextures(const D3DSURFACE_DESC& d) {
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_half, nullptr))) return Fail("half size", hr);
   if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &g_clouds, nullptr))) return Fail("clouds", hr);
   for (auto& t : g_fire) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shadows of fires", hr);
+  for (auto& t : g_meter) if (FAILED(hr = g_device->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("meter", hr);
+    else g_device->ColorFill(Top(t), nullptr, 0);
   for (auto& t : g_corner) if (FAILED(hr = g_device->CreateTexture(d.Width / 2, d.Height / 2, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A16B16G16R16F, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("shade", hr);
   for (auto& t : g_small) if (FAILED(hr = g_device->CreateTexture(d.Width / 4, d.Height / 4, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &t, nullptr))) return Fail("small picture", hr);
   g_size = d;
@@ -538,8 +617,6 @@ struct Session {
     Pass(g_ps[shader], from, target, 0, 0);
   }
 };
-// the picture of a texture. Its texture keeps it alive
-static IDirect3DSurface9* Top(IDirect3DTexture9* t) { IDirect3DSurface9* s = nullptr; if (SUCCEEDED(t->GetSurfaceLevel(0, &s))) s->Release(); return s; }
 static void PassTo(int shader, IDirect3DTexture9* from, IDirect3DTexture9* to, float stepX = 0, float stepY = 0) {
   IDirect3DSurface9* s = nullptr;
   if (FAILED(to->GetSurfaceLevel(0, &s))) return;
@@ -554,7 +631,7 @@ static void MakeHeights() {
     // once more for one of them, and away with what has not been seen for long
     auto it = g_heights.begin();
     std::advance(it, turn++ % g_heights.size());
-    if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); g_heights.erase(it); }
+    if (g_picture - it->second.seen > 1800) { Drop(it->second.texture); Drop(it->second.source); g_heights.erase(it); }
     else if (it->second.texture && it->second.seen + 1 >= g_picture) { it->first->AddRef(); g_wanted.push_back(it->first); }
   }
   for (int n = 0; n < 6 && !g_wanted.empty(); n++) {
@@ -673,6 +750,7 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   // for the dust in the sun
   memcpy(g_sunNumbers, numbers, sizeof(numbers));
   g_sunMap = numbers[6][0] > 0 ? maps.nearMap : nullptr;
+  g_sunMapFar = numbers[6][0] > 0 ? maps.farMap : nullptr;
   // grass last: it takes the finished color of the ground
   if (g_set.grass > 0 && place.rain[3] > 0.02f && !Post_ShowShade() && Grass_Near(g_device, place)) {
     PassTo(GROUND, g_copy, g_ground);
@@ -697,7 +775,13 @@ void Post_Early(const View& eye, const Sun& sun, const Lamps& lamps, const Place
   if (strong > 0.01f) Shadow_ClearPeople(g_device);
 }
 
-void Post_Shore(float sea, float lake) { g_shore[0] = sea; g_shore[1] = lake; }
+void Post_Shore(float sea, float lake) {
+  g_shore[0] = sea; g_shore[1] = lake;
+#if defined(__G1)
+  // the magic barrier
+  g_shore[2] = 1;
+#endif
+}
 void Post_Begin() { if (!g_is11) Profile_Start(g_device); }
 
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
@@ -770,16 +854,46 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
     g_device->SetTexture(3, g_corner[0]);
   }
   Profile_Mark("glow, rays");
+  // how bright it is: a second until the eye has got used to it
+  if (g_set.daylight > 0 && s.deep) {
+    const ULONGLONG time = GetTickCount64();
+    const float passed = std::min((time - g_meterTime) / 1000.0f, 5.0f);
+    g_meterTime = time;
+    g_device->SetTexture(12, g_meter[g_meterNow]);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(12, a, D3DTEXF_POINT);
+    g_meterNow ^= 1;
+    PassTo(METER, g_small[0], g_meter[g_meterNow], 1 - expf(-passed * 1.6f), 0);
+    g_device->SetTexture(12, g_meter[g_meterNow]);
+  }
+  g_inside[3] = s.deep ? g_set.daylight : 0;
   // the air around lamps. Without a texture there it would be black, which means nothing
   g_inside[2] = 0;
-  if (s.deep && (g_inside[1] > 0 || g_set.haze > 0) && g_waterLamps.light[2] > 0 && g_noise) {
+  const bool beams = g_sunMap && g_sunMapFar && g_set.beams > 0;
+  if (s.deep && (((g_inside[1] > 0 || g_set.haze > 0) && g_waterLamps.light[2] > 0) || beams) && g_noise) {
     g_inside[2] = g_set.haze;
     // the air glows around the flame, not around the light of the game
     const Lamps flames = g_waterLamps.AtSource(false);
     g_device->SetPixelShaderConstantF(8, flames.light, 25);
     g_device->SetPixelShaderConstantF(64, g_inside, 1);
     BindNoise();
+    float sunNumbers[7][4];
+    memcpy(sunNumbers, g_sunNumbers, sizeof(sunNumbers));
+    sunNumbers[6][1] = beams ? g_set.beams : 0;
+    if (!beams) sunNumbers[6][0] = 0;
+    g_device->SetPixelShaderConstantF(41, sunNumbers[0], 7);
+    g_device->SetTexture(6, g_sunMap);
+    g_device->SetTexture(7, g_sunMapFar);
+    for (int slot : { 6, 7 }) {
+      for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(slot, a, D3DTADDRESS_CLAMP);
+      for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(slot, a, D3DTEXF_POINT);
+    }
     PassTo(AIR, picture, g_air);
+    if (beams) {
+      // the steps begin at another place in each pixel. Smoothed, but not across edges
+      PassTo(CORNERBLUR, g_air, g_half, 1, 0);
+      PassTo(CORNERBLUR, g_half, g_air, 0, 1);
+    }
+    g_device->SetTexture(7, nullptr);
     g_device->SetTexture(10, g_air);
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(10, a, D3DTADDRESS_CLAMP);
     for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(10, a, D3DTEXF_LINEAR);
@@ -790,9 +904,10 @@ void Post_Late(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(64, g_inside, 1);
   s.Finish(FINAL, picture);
   g_device->SetTexture(10, nullptr);
+  g_device->SetTexture(12, nullptr);
   Profile_Mark("final");
   if (s.deep) {
-    const float night = 1 - std::clamp((std::max({ place.above[0], place.above[1], place.above[2] }) - 0.14f) / 0.20f, 0.0f, 1.0f);
+    const float night = std::min(1 - std::clamp((std::max({ place.above[0], place.above[1], place.above[2] }) - 0.14f) / 0.20f, 0.0f, 1.0f), sun.night);
     const float strength[3] = { g_set.sparks, g_set.dust, g_set.fireflies * night * place.rain[3] * (1 - place.clouds[1]) };
     g_device->SetPixelShaderConstantF(41, g_sunNumbers[0], 7);
     g_device->SetTexture(6, g_sunMap);

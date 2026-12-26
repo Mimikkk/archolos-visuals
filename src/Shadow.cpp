@@ -14,10 +14,10 @@ namespace ENGINE {
 
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
-struct Model { IDirect3DVertexBuffer9* buffer = nullptr; UINT triangles = 0; bool ready = false; };
+struct Model { IDirect3DVertexBuffer9* buffer = nullptr; UINT triangles = 0; bool ready = false; int points = 0, meshes = 0; unsigned seen = 0; };
 static std::unordered_map<unsigned, Model> g_ground;
 static std::unordered_map<const void*, Model> g_models;
-static unsigned g_world = 0;
+static unsigned g_world = 0, g_round = 0;
 
 struct Map { IDirect3DTexture9* depth = nullptr; IDirect3DSurface9* surface = nullptr; int size = 0; float rows[3][4] = {}, center[3] = {}, sun[3] = {}; int age = 9999; bool ready = false, dirty = true; };
 static Map g_near, g_far, g_people;
@@ -168,9 +168,17 @@ bool Shadow_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3D
     static std::vector<SceneThing> things;
     Scene_Things(doFar ? far_ : near_, (doFar ? kFar : kNear) + 1500, things);
     int fresh = 0;
+    g_round++;
+    // models that nobody has asked for in a long time
+    if (g_round % 64 == 0) for (auto it = g_models.begin(); it != g_models.end();) if (g_round - it->second.seen > 200) { Drop(it->second.buffer); it = g_models.erase(it); } else ++it;
     for (const SceneThing& t : things) {
       Model& m = g_models[t.mesh];
+      m.seen = g_round;
+      // After a save has been loaded another mesh can have the address of an old one
+      if (m.ready && (m.points != t.points || m.meshes != t.parts)) { Drop(m.buffer); m.ready = false; }
       if (m.ready) continue;
+      m.points = t.points;
+      m.meshes = t.parts;
       if (++fresh > 25) { g_far.dirty = g_near.dirty = true; break; }
       Scene_Mesh(t.mesh, points);
       Fill(device, m, points);

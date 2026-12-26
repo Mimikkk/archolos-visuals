@@ -19,12 +19,12 @@ namespace ENGINE {
     float shadows = 1, clarity = 1, sharpness = 1, colors = 1, glow = 1;
     // the last two need a depth map
     float edges = 1, corners = 1, sky = 1, rays = 1, air = 1, lamps = 1, bounce = 1;
-    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1;
+    float water = 1, wet = 1, mist = 1, talk = 1, wind = 1, clouds = 1, relief = 1, gloss = 1, sunShadows = 1, grass = 1, inside = 1, glowAir = 1, sparks = 1, dust = 1, fireflies = 1, haze = 1, fireShadows = 1, daylight = 1, beams = 1;
   };
   extern Settings g_set;
   // Light.cpp: 0 = day or under a roof, 1 = the middle of the night outdoors, times the strength
   float NightNow();
-  struct Sun { float x, y, rays, shape; float color[3], air; float way[3], unused; };
+  struct Sun { float x, y, rays, shape; float color[3], air; float way[3]; float night; };
   // the lights around the camera: strength, 12 places with range, 12 colors
   struct Lamps {
     float light[4], place[12][4], color[12][4];

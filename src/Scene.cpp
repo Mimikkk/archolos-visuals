@@ -226,7 +226,7 @@ void Scene_Things(const float center[3], float range, std::vector<SceneThing>& o
     const zTBBox3D& b = v->bbox3D;
     // small ones are not worth it
     if (std::max({ b.maxs[0] - b.mins[0], b.maxs[1] - b.mins[1], b.maxs[2] - b.mins[2] }) < 35) continue;
-    SceneThing t{ mesh, {} };
+    SceneThing t{ mesh, {}, mesh->posList.numInArray, mesh->numSubMeshes };
     for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) t.place[r][c] = v->trafoObjToWorld[r][c];
     out.push_back(t);
   }

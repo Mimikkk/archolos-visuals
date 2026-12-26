@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include "Visuals.h"
 #include "Scene.h"
 
@@ -93,11 +94,13 @@ static void ReadSettings() {
   g_wanted.fireflies = percent("Fireflies");
   g_wanted.haze = percent("HeatHaze");
   g_wanted.fireShadows = percent("FireShadows");
+  g_wanted.daylight = percent("Exposure");
+  g_wanted.beams = percent("SunBeams");
   // not good enough yet: too thin to be seen
   g_wanted.grass = 0;
-  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f, sparks %.0f, dust %.0f, fireflies %.0f, haze %.0f, fire shadows %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
+  Log("zVisuals " ZV_VERSION ": %s, night %.0f, shader %d (shadows %.0f, clarity %.0f, sharpness %.0f, colors %.0f, glow %.0f, edges %.0f, corners %.0f, sky %.0f, rays %.0f, air %.0f, lamps %.0f, reflected %.0f, water %.0f, wet %.0f, mist %.0f, talks %.0f, wind %.0f, clouds %.0f, relief %.0f, gloss %.0f, sun shadows %.0f, grass %.0f, inside %.0f, glowing air %.0f, sparks %.0f, dust %.0f, fireflies %.0f, haze %.0f, fire shadows %.0f, exposure %.0f, beams %.0f)", g_wanted.on ? "on" : "off", g_wanted.night * 100, g_wanted.shader,
       g_wanted.shadows * 100, g_wanted.clarity * 100, g_wanted.sharpness * 100, g_wanted.colors * 100, g_wanted.glow * 100, g_wanted.edges * 100, g_wanted.corners * 100, g_wanted.sky * 100, g_wanted.rays * 100, g_wanted.air * 100, g_wanted.lamps * 100, g_wanted.bounce * 100,
-      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100, g_wanted.inside * 100, g_wanted.glowAir * 100, g_wanted.sparks * 100, g_wanted.dust * 100, g_wanted.fireflies * 100, g_wanted.haze * 100, g_wanted.fireShadows * 100);
+      g_wanted.water * 100, g_wanted.wet * 100, g_wanted.mist * 100, g_wanted.talk * 100, g_wanted.wind * 100, g_wanted.clouds * 100, g_wanted.relief * 100, g_wanted.gloss * 100, g_wanted.sunShadows * 100, g_wanted.grass * 100, g_wanted.inside * 100, g_wanted.glowAir * 100, g_wanted.sparks * 100, g_wanted.dust * 100, g_wanted.fireflies * 100, g_wanted.haze * 100, g_wanted.fireShadows * 100, g_wanted.daylight * 100, g_wanted.beams * 100);
 }
 static void Use(bool on) {
   g_set = g_wanted;
@@ -155,6 +158,31 @@ static void OpenBag() {
 #else
   oCNpc::player->OpenInventory(0);
 #endif
+}
+// ZVISUALS_CAM=yaw,pitch,yaw,pitch...: a camera that stands still, one view for each place (the first is where the save was made), in degrees.
+// The player is behind it. Pictures of two versions show exactly the same
+static std::vector<float> CamViews() {
+  char v[256] = {};
+  GetEnvironmentVariableA("ZVISUALS_CAM", v, sizeof(v) - 1);
+  std::vector<float> all;
+  for (char* p = strtok(v, ","); p; p = strtok(nullptr, ",")) all.push_back((float)atof(p));
+  return all;
+}
+static bool StillCamera(zMAT4& m) {
+  static const std::vector<float> views = CamViews();
+  static zVEC3 last(0, 0, 0), stand(0, 0, 0);
+  static int frames = 0, place = -1;
+  if (views.size() < 2 || !oCNpc::player) return false;
+  const zVEC3 at = oCNpc::player->GetPositionWorld();
+  if ((at - last).Length() > 1000) { frames = 0; place++; }
+  last = at;
+  // until the player has landed on the ground
+  if (frames++ < 40) stand = at;
+  const size_t k = (size_t)std::max(place, 0) % (views.size() / 2) * 2;
+  const float a = views[k] * 0.01745329f, down = views[k + 1] * 0.01745329f, s = sinf(a), c = cosf(a), cd = cosf(down), sd = sinf(down);
+  const float right[3] = { c, 0, -s }, ahead[3] = { s * cd, -sd, c * cd }, up[3] = { s * sd, cd, c * sd }, eye[3] = { stand[0] + s * 70, stand[1] + 95, stand[2] + c * 70 };
+  for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = ahead[i]; m[i][3] = eye[i]; }
+  return true;
 }
 void __fastcall Render_h(void*, void*);
 static auto Hook_Render = Union::CreateHook((void*)At(0x0063DBE0, 0x006C86A0), &Render_h, Union::HookType::Hook_Detours);
@@ -242,6 +270,10 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     before = m;
     FilmCamera(m);
   }
+  zMAT4 seen{};
+  zCVob* const still = !eyes && TestHour() >= 0 && ogame && world == ogame->GetGameWorld() ? camera.connectedVob : nullptr;
+  if (still) { seen = still->trafoObjToWorld; StillCamera(still->trafoObjToWorld); }
+  struct Back { zCVob* v; zMAT4& m; ~Back() { if (v) v->trafoObjToWorld = m; } } back{ still, seen };
   // items in the inventory are drawn in small worlds of their own
   const bool ours = g_set.shader && ogame && world == ogame->GetGameWorld();
   if (ours) {
@@ -497,7 +529,7 @@ void __fastcall Pack_h(void*, void*, void*);
 static auto Hook_Pack = Union::CreateHook((void*)At(0x005B2D60, 0x005D9700), &Pack_h, Union::HookType::Hook_Detours);
 void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   const bool relief = g_camera && !g_early && g_set.relief > 0;
-  if (relief) Post_Relief(2.6f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
+  if (relief) Post_Relief(1.9f * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
   Hook_Pack(manager, polygons, shader);
   if (relief) Post_Relief(0, 0, 0);
 }

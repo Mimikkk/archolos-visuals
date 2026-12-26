@@ -126,9 +126,10 @@ float g_sunWay[3] = {};
 static float g_sunLight = 0;
 Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
   Sun s{};
+  s.night = 1;
   auto* sky = Sky();
   if (!sky || IsDark(sky)) return s;
-  float best = 0;
+  float best = 0, other = 0;
   g_sunLight = 0;
   // 0 = sun, 1 = moon
   for (int i = 0; i < 2; i++) {
@@ -142,9 +143,11 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     const zVEC3 cross(axis[1] * p[2] - axis[2] * p[1], axis[2] * p[0] - axis[0] * p[2], axis[0] * p[1] - axis[1] * p[0]);
     zVEC3 at;
     for (int j = 0; j < 3; j++) at[j] = p[j] * c + cross[j] * k + axis[j] * along * (1 - c);
+    if (i == 0) s.night = std::clamp((0.06f - at[1]) / 0.16f, 0.0f, 1.0f);
     // above the horizon
     const float up = std::clamp((at[1] + 0.06f) / 0.14f, 0.0f, 1.0f), strong = up * (i == 0 ? 1.0f : 0.40f);
-    if (strong <= best) continue;
+    if (strong <= best) { other = strong; continue; }
+    other = best;
     best = strong;
     g_sunLight = up * (i == 0 ? 1.0f : 0.13f);
     for (int j = 0; j < 3; j++) g_sunWay[j] = at[j];
@@ -158,6 +161,10 @@ Sun SunNow(zCCamera& camera, float halfWidth, float halfHeight) {
     s.air = strong * (i == 0 ? 1.0f - 0.55f * high : 0.6f);
     s.rays = strong;
   }
+  // when the moon takes over from the sun, the light fades out and in again. Otherwise all shadows would jump at once
+  const float alone = std::clamp((best - other) / 0.12f, 0.0f, 1.0f);
+  g_sunLight *= alone;
+  s.rays *= alone;
   const float rain = std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
   s.air *= g_set.air * (1 - 0.85f * rain);
   s.rays *= g_set.rays * 0.48f * (1 - 0.85f * rain);
@@ -190,9 +197,15 @@ static void CollectLights(zCBspBase* node, const zTBBox3D& box, std::vector<zCVo
 
 // how far a flame shines, 0 = no flame. Many fires have no light, only a brighter ground around them
 static float FlameRangeByName(zCVob* vob);
+// A fire that has gone out stays in the world for a while. Only one with particles burns
+static bool Burns(zCVob* vob) {
+  if (!vob->visual || !vob->showVisual) return false;
+  auto* fx = zDYNAMIC_CAST<zCParticleFX>(vob->visual);
+  return fx && fx->firstPart;
+}
 // particles that are neither smoke nor water
 static bool IsMagic(zCVob* vob) {
-  if (!vob->visual || !vob->showVisual || !zDYNAMIC_CAST<zCParticleFX>(vob->visual)) return false;
+  if (!Burns(vob)) return false;
   const zSTRING name = vob->visual->GetVisualName();
   const char* text = name.ToChar();
   if (!text) return false;
@@ -200,9 +213,8 @@ static bool IsMagic(zCVob* vob) {
   return true;
 }
 static float FlameRange(zCVob* vob) {
-  if (!vob->visual || !vob->showVisual) return 0;
   // flames are particles. Asking for the name of each stone costs more than everything else here
-  if (!zDYNAMIC_CAST<zCParticleFX>(vob->visual)) return 0;
+  if (!Burns(vob)) return 0;
   return FlameRangeByName(vob);
 }
 static float FlameRangeByName(zCVob* vob) {
@@ -421,7 +433,11 @@ Place PlaceNow(zCCamera& camera) {
   g_open = open;
   auto* sky = Sky();
   if (!sky) return r;
-  for (int i = 0; i < 3; i++) r.above[i] = std::clamp(sky->masterState.fogColor[i] / 255, 0.0f, 1.0f);
+  // not the color of the hour (masterState): scripts, zones and the weather change it before it is used
+  const zCOLOR fog = sky->resultFogColor;
+  r.above[0] = fog.r / 255.0f;
+  r.above[1] = fog.g / 255.0f;
+  r.above[2] = fog.b / 255.0f;
 
   // a wet ground needs a minute of rain, and four minutes to dry
   static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;

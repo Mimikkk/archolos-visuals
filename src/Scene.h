@@ -9,7 +9,8 @@ namespace ENGINE {
   // leaf: 1 = the texture has holes
   struct ScenePoint { float x, y, z, u, v, leaf; };
   // a thing that stands in the world: its mesh and where it is (three rows, world = row * (x, y, z, 1))
-  struct SceneThing { const void* mesh; float place[3][4]; };
+  // points, parts: to recognise a mesh, because the game uses addresses again
+  struct SceneThing { const void* mesh; float place[3][4]; int points, parts; };
 
   // cells of the world are squares of this many cm
   const float kCell = 3000;
