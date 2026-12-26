@@ -257,9 +257,8 @@ static int WallOf(zCMaterial* m) {
   if (has({ "INSIDE", "WINDOW", "DOOR", "CARPET", "CUPBOARD", "SHIP", "GROUND", "PATH", "TRANS", "GLASS", "METAL", "IRON" })) kind = SHAPE_NONE;
   else if (has({ "STRENGTHENING", "FACHWERK" })) kind = SHAPE_BEAMS;
   else if (has({ "ROOF", "DACH" })) kind = SHAPE_ROOF;
-  else if (has({ "CITY_STONE", "BASEMENT", "VINEYARD_WALL", "FARM_WALL" })) kind = SHAPE_RUBBLE;
   else if (has({ "STONEWALL", "MONASTERY_WALL", "CAMP_WALL", "CITY_WALL", "HARBOUR_WALL", "HAFEN_WALL", "CITY_STONE", "VINEYARD_WALL", "MAYA_WALL", "BASEMENT", "MAUER", "BRICK", "CASTLE_WALL", "TOWER_WALL", "RUIN" })) kind = SHAPE_STONE;
-  else if (has({ "WOODEN_WALL", "HOLZWAND", "PLANKWALL" })) kind = SHAPE_PLANKS;
+  else if (has({ "WOODEN_WALL", "HOLZWAND", "FARM_WALL", "PLANKWALL" })) kind = SHAPE_PLANKS;
   return known[texture] = kind;
 }
 bool Scene_IsFall(void* polygon) {
@@ -287,13 +286,6 @@ bool Scene_CopyRock(int x, int z, RockSource& out) {
   bool any = false;
   for (zCPolygon* p : cell->second) if (Scene_Shape(p) || Scene_IsFall(p)) { any = true; break; }
   if (!any) return false;
-  // for tests: what the walls near the player are made of
-  if (GetEnvironmentVariableA("ZVISUALS_NAMES", nullptr, 0) > 0 && oCNpc::player) {
-    const zVEC3 at = oCNpc::player->GetPositionWorld();
-    std::unordered_map<std::string, float> names;
-    for (zCPolygon* p : cell->second) if (p->material->texture && fabsf(p->polyPlane.normal[1]) < 0.7f && (p->vertex[0]->position - at).Length() < 1500) names[std::string(p->material->texture->GetObjectName().ToChar()) + (p->lightmap ? " lit" : "") + " kind " + std::to_string(Scene_Shape(p))] += p->GetArea() / 10000;
-    for (auto& n : names) Log("TEST wall %.0f m2 %s", n.second, n.first.c_str());
-  }
   bool mine = true;
   auto copy = [&](zCPolygon* p, bool water) {
     if (p->polyNumVert < 3) return;
@@ -347,7 +339,7 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
   bool any = false;
   for (int i = 0; i < from.own && !any; i++) any = ours(from.polygons[i]);
   if (!any) return;
-  struct Edge { int rock = 0, ground = 0, other = 0; Vec n{}; bool sharp = false; };
+  struct Edge { int rock = 0, ground = 0, other = 0; };
   std::unordered_map<unsigned long long, Vec> turned;
   std::unordered_map<unsigned long long, Edge> known;
   // the corners of rock, in boxes of two meters
@@ -396,12 +388,7 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
       doit(last, b);
     }
   };
-  for (const auto& p : from.polygons) if (ours(p)) each(p, [&](Vec a, Vec b) {
-    Edge& e = known[Between(Spot(a), Spot(b))];
-    const Vec n{ p.n[0], p.n[1], p.n[2] };
-    if (e.rock++ == 0) e.n = n;
-    else if (Dot(e.n, n) < 0.80f) e.sharp = true;
-  });
+  for (const auto& p : from.polygons) if (ours(p)) each(p, [&](Vec a, Vec b) { known[Between(Spot(a), Spot(b))].rock++; });
   for (const auto& p : from.polygons) if (!ours(p) && !p.water) {
     bool near_ = false;
     for (int i = 0; i < p.count && !near_; i++) near_ = turned.count(Spot(At(from.points[p.first + i]))) > 0;
@@ -437,7 +424,7 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
       // the foot of a wall: there is ground, and the wall goes up from it
       const bool low = (points[i].at[1] + points[j].at[1]) / 2 < middle - 10, level = fabsf(points[i].at[1] - points[j].at[1]) < 0.7f * Length(At(points[i]) - At(points[j]));
       // 3: it goes on as something else that is steep as well
-      edges[i] = low && e.ground ? 2 : low && level && !walls && e.other ? 3 : low && level && !walls && e.rock < 2 ? 2 : walls && e.sharp ? 4 : e.rock > 1 || (walls && !e.other) ? 0 : 1;
+      edges[i] = low && e.ground ? 2 : low && level && !walls && e.other ? 3 : low && level && !walls && e.rock < 2 ? 2 : e.rock > 1 || (walls && !e.other) ? 0 : 1;
     }
     // steep rock and even ground meet here: the place for rubble, ferns and grass
     if (!walls && fabsf(p.n[1]) < 0.75f) for (int i = 0; i < count; i++) {
@@ -449,7 +436,7 @@ static void Shapes(const RockSource& from, std::vector<RockTriangle>& out, bool 
       const float h = std::max(sqrtf(p.n[0] * p.n[0] + p.n[2] * p.n[2]), 0.01f);
       for (float s = 12; s < l; s += 25) { const Vec at = a + (b - a) * (s / l); feet.push_back({ { at.x, at.y, at.z }, { p.n[0] / h, p.n[2] / h }, points[i].light + (points[(i + 1) % count].light - points[i].light) * (s / l), top }); }
     }
-    for (int i = 0; i < count; i++) { const int a = edges[i], b = edges[(i + count - 1) % count]; points[i].rim = a == 1 || b == 1 ? 1 : a == 4 || b == 4 ? 4 : a == 3 || b == 3 ? 3 : a == 2 || b == 2 ? 2 : 0; }
+    for (int i = 0; i < count; i++) { const int a = edges[i], b = edges[(i + count - 1) % count]; points[i].rim = a == 1 || b == 1 ? 1 : a == 3 || b == 3 ? 3 : a == 2 || b == 2 ? 2 : 0; }
     RockTriangle t{};
     t.picture = p.picture;
     t.kind = p.kind;
