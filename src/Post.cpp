@@ -48,11 +48,11 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
-static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf" };
-enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, SHADERS };
+static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter" };
+enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, SHADERS };
 static IDirect3DPixelShader9* g_ps[SHADERS] = {};
 static IDirect3DVertexDeclaration9* g_layout = nullptr;
 static D3DSURFACE_DESC g_size{};
@@ -383,6 +383,7 @@ static void DropTextures() {
   DropHeights();
   Shadow_Drop();
   Grass_Drop();
+  Litter_Drop();
   Sparks_Drop();
   g_sunMap = g_sunMapFar = nullptr;
   Profile_Drop();
@@ -786,13 +787,14 @@ static void BindNoise() {
 }
 // Before everything else: for the light of the shaders it is a part of the world
 static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
-  if (g_set.grass <= 0 || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
+  if ((g_set.grass <= 0 && g_set.litter <= 0) || place.rain[3] < 0.02f || Post_ShowShade() || !g_depthSurface) return;
   IDirect3DSurface9* depth = nullptr;
   g_device->GetDepthStencilSurface(&depth);
   const bool ours = IsOurDepth(depth);
   Drop(depth);
   IDirect3DStateBlock9* before = nullptr;
-  if (!ours || !Grass_Near(g_device, place) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
+  const bool grass = ours && g_set.grass > 0 && Grass_Near(g_device, place), litter = ours && g_set.litter > 0 && Litter_Near(g_device, place);
+  if ((!grass && !litter) || FAILED(g_device->CreateStateBlock(D3DSBT_ALL, &before))) return;
   const bool began = SUCCEEDED(Hook_BeginScene(g_device));
   const DWORD states[][2] = { { D3DRS_ZENABLE, TRUE }, { D3DRS_ZWRITEENABLE, TRUE }, { D3DRS_ZFUNC, D3DCMP_LESSEQUAL }, { D3DRS_ALPHABLENDENABLE, FALSE }, { D3DRS_ALPHATESTENABLE, FALSE }, { D3DRS_STENCILENABLE, FALSE },
     { D3DRS_CULLMODE, D3DCULL_NONE }, { D3DRS_FOGENABLE, FALSE }, { D3DRS_SCISSORTESTENABLE, FALSE }, { D3DRS_FILLMODE, D3DFILL_SOLID }, { D3DRS_SRGBWRITEENABLE, FALSE }, { D3DRS_CLIPPLANEENABLE, 0 }, { D3DRS_COLORWRITEENABLE, 7 } };
@@ -801,7 +803,12 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(5, &sun.x, 3);
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   SetFrame();
-  Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
+  if (litter) {
+    if (g_detail[0]) { g_device->SetTexture(5, g_detail[0]); for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP); for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR); }
+    Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);
+    Litter_Fall(g_device, g_moreVs[VS_FALLING]);
+  }
+  if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
   if (began) g_device->EndScene();
   before->Apply();
   Drop(before);
@@ -953,6 +960,12 @@ void Post_WaterEnd(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetTexture(4, g_ground);
   g_device->SetTexture(5, g_bottom);
   g_device->SetPixelShaderConstantF(8, g_waterLamps.light, 25);
+  // who wades through it
+  float feet[8][4] = {}, speed[8] = {};
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  Scene_Feet(at, feet, speed);
+  for (int i = 0; i < 8; i++) feet[i][3] = feet[i][3] > 0 ? 0.12f + 0.88f * speed[i] : 0;
+  g_device->SetPixelShaderConstantF(76, feet[0], 8);
   BindNoise();
   s.Finish(WATER, g_copy);
   Profile_Mark("water");

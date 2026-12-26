@@ -26,8 +26,12 @@ namespace ENGINE {
   // light: how much light the world has put on each corner, 0 to 1. color: of its picture, 0 to 1
   struct GrassGround { float p[3][3]; float dense; bool forest; float light[3], color[3]; };
   void Scene_Grass(int x, int z, std::vector<GrassGround>& out);
+  // ground where stones and leaves lie. stones: 1 = gravel, leaves: 1 = the floor of a forest
+  struct LitterGround { float p[3][3]; float stones, leaves, light[3], color[3]; };
+  void Scene_Litter(int x, int z, std::vector<LitterGround>& out);
   // who treads on it: the nearest people and animals, place and radius. Returns how many
-  int Scene_Feet(const float eye[3], float out[8][4]);
+  // speed: 0 = stands, 1 = runs
+  int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);
   // the light outdoors at this hour, for places with no and with all of it
   void Scene_Light(float dark[3], float bright[3]);
   // places on the ground of a forest, for fireflies: grass or moss with trees around, not a beach

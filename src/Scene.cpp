@@ -155,9 +155,56 @@ void Scene_Grass(int x, int z, std::vector<GrassGround>& out) {
   }
 }
 
-int Scene_Feet(const float eye[3], float out[8][4]) {
+struct Strewn { float stones = 0, leaves = 0; };
+static Strewn Lies(zCMaterial* m) {
+  static std::unordered_map<zCTexture*, Strewn> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  zCTexture* texture = m ? m->texture : nullptr;
+  if (!texture || texture->hasAlpha) return {};
+  const auto it = known.find(texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = texture->GetObjectName();
+  const char* text = name.ToChar();
+  auto has = [&](std::initializer_list<const char*> parts) { for (const char* p : parts) if (text && strstr(text, p)) return true; return false; };
+  Strewn s;
+  // houses, roofs and crowns look up as well
+  if (!has({ "ROOF", "DACH", "TREE", "BRANCH", "CITY", "MONASTERY", "TILE", "WOOD_", "HOLZ", "DIELEN", "FLOOR", "CUPBOARD", "BARK", "STAIRS", "INSIDE", "HARBOUR", "TEMPLE", "MAYA", "LEATHER", "FLUNDERWATER" })) {
+    if (has({ "KIES", "STREAM_GROUND" })) s.stones = 1;
+    else if (has({ "PATH", "WEG", "DIRT", "PAIGRASS", "PATGRAS" })) s.stones = 0.55f;
+    else if (has({ "GRASSSTONES", "VOLCANO", "ACKER" })) s.stones = 0.40f;
+    else if (has({ "MOUNTAIN", "STEIN", "ROCK", "FELS" })) s.stones = 0.30f;
+    else if (has({ "WALDBODEN", "WBODEN", "DARKWOOD_BODEN", "FORESTGROUND", "FOREST_GROUND", "WOODGROUND" })) { s.stones = 0.10f; s.leaves = 1; }
+    else if (has({ "GROUND", "ERDE", "SOIL", "WASTELAND" })) s.stones = 0.40f;
+    else if (has({ "SAND", "STRAND" })) s.stones = 0.12f;
+    else if (has({ "GRASS", "GRAS", "WIESE" })) s.stones = 0.05f;
+    if (has({ "TRANS_ACKER", "WALDBODEN_TRANS", "KIES_WALD" })) { s.leaves = 0.5f; s.stones = std::max(s.stones, 0.3f); }
+  }
+  return known[texture] = s;
+}
+void Scene_Litter(int x, int z, std::vector<LitterGround>& out) {
+  out.clear();
+  const auto cell = g_cells.find(Key(x, z));
+  if (cell == g_cells.end()) return;
+  for (zCPolygon* p : cell->second) {
+    if (fabsf(p->polyPlane.normal[1]) < 0.78f || p->flags.sectorPoly || !p->material) continue;
+    const Strewn s = Lies(p->material);
+    if (s.stones <= 0 && s.leaves <= 0) continue;
+    const zCOLOR color = p->material->color;
+    for (int i = 2; i < p->polyNumVert; i++) {
+      LitterGround g{ {}, s.stones, s.leaves, { 1, 1, 1 }, { color.r / 255.0f, color.g / 255.0f, color.b / 255.0f } };
+      int n = 0;
+      float high = -1e9f;
+      for (int k : { 0, i - 1, i }) { for (int c = 0; c < 3; c++) g.p[n][c] = p->vertex[k]->position[c]; high = std::max(high, g.p[n][1]); if (p->feature && p->feature[k]) g.light[n] = p->feature[k]->lightStat.r / 255.0f; n++; }
+      // the bottom of the sea
+      if (high > Scene_Sea() - 150) out.push_back(g);
+    }
+  }
+}
+
+int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_npcs) return 0;
-  struct Foot { float way, x, y, z, wide; };
+  struct Foot { float way, x, y, z, wide; const void* who; };
   static std::vector<Foot> all;
   all.clear();
   int guard = 0;
@@ -166,11 +213,26 @@ int Scene_Feet(const float eye[3], float out[8][4]) {
     if (!n || !n->homeWorld) continue;
     const zTBBox3D& b = n->bbox3D;
     const float x = (b.mins[0] + b.maxs[0]) / 2, z = (b.mins[2] + b.maxs[2]) / 2, dx = x - eye[0], dz = z - eye[2], way = dx * dx + dz * dz;
-    if (way < 2200.0f * 2200.0f) all.push_back({ way, x, b.mins[1], z, std::clamp(std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.55f, 40.0f, 170.0f) });
+    if (way < 2200.0f * 2200.0f) all.push_back({ way, x, b.mins[1], z, std::clamp(std::max(b.maxs[0] - b.mins[0], b.maxs[2] - b.mins[2]) * 0.55f, 40.0f, 170.0f), n });
   }
   std::sort(all.begin(), all.end(), [](const Foot& a, const Foot& b) { return a.way < b.way; });
   const int count = std::min((int)all.size(), 8);
   for (int i = 0; i < count; i++) { out[i][0] = all[i].x; out[i][1] = all[i].y; out[i][2] = all[i].z; out[i][3] = all[i].wide; }
+  // where they were a moment ago
+  struct Trace { float x = 0, z = 0, speed = 0; ULONGLONG time = 0; };
+  static std::unordered_map<const void*, Trace> traces;
+  const ULONGLONG time = GetTickCount64();
+  if (traces.size() > 200) traces.clear();
+  for (int i = 0; i < count; i++) {
+    Trace& t = traces[all[i].who];
+    const float passed = (time - t.time) / 1000.0f;
+    if (passed > 0.03f) {
+      const float way = sqrtf((all[i].x - t.x) * (all[i].x - t.x) + (all[i].z - t.z) * (all[i].z - t.z)), now = passed < 0.5f ? std::min(way / passed / 420, 1.0f) : 0;
+      t.speed += (now - t.speed) * std::min(passed * 5, 1.0f);
+      t.x = all[i].x; t.z = all[i].z; t.time = time;
+    }
+    speed[i] = t.speed;
+  }
   return count;
 }
 

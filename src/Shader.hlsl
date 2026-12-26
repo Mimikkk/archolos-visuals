@@ -65,6 +65,8 @@ float4 Steady : register(c70);
 float4 Frame : register(c71);
 // one pixel: how bright the picture is, as an eye that needs a moment to get used to it
 sampler Meter : register(s12);
+// the grain of surfaces (art/detail.py)
+sampler DetailMap : register(s5);
 
 static const float3 kLight = float3(0.299, 0.587, 0.114);
 // the picture of the game is made for the screen. Light can only be added and multiplied where twice as much is twice as bright
@@ -587,6 +589,59 @@ float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : 
   return float4(color, 1);
 }
 
+// Stones and leaves on the ground, see LitterPoint in Litter.cpp
+void VS_Litter(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  float away = length(at.xyz - eye);
+  w = at.xyz;
+  // in the distance they sink into the ground, each at a place of its own
+  w.y -= 14 * saturate((away - GrassSet.x * (0.45 + 0.45 * what.a)) / 350);
+  float3 p = FromWorld(w - eye);
+  float A = View.y / (View.y - View.x);
+  o = away > GrassSet.x ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  n = turned.rgb * 2 - 1;
+  t = float4(what.rg * 2 - 1, what.b, away);
+  // the sky lights what looks up, and the ground takes light away below
+  c = float4(tone.rgb * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * (0.62 + 0.42 * n.y) * 1.25, what.a);
+}
+// Leaves on their way down. They fill a box around the camera that moves along without being seen, as the dust does. y: how much forest there is
+void VS_Falling(float4 at : POSITION, float4 turned : COLOR1, float4 what : COLOR2, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1, out float3 w : TEXCOORD2, out float3 n : TEXCOORD3) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w), box = float3(2400, 900, 2400);
+  float time = Above.w, own = what.a, gust = 0.6 + 0.4 * sin(time * 0.37 + own * 6);
+  // it swings from side to side while it falls, and the wind takes it along
+  float swing = time * (1.6 + 1.2 * own) + own * 40;
+  float3 drift = float3(time * 38 * gust + 34 * sin(swing), -time * (42 + 34 * own) + 9 * cos(swing * 2), time * 22 * gust + 30 * cos(swing * 0.8));
+  w = eye + (frac(at.xyz + (drift - eye) / box) - 0.5) * box + float3(0, 60, 0);
+  float a = swing * 1.3, b = sin(swing) * 0.9, s, co, sb, cb;
+  sincos(a, s, co);
+  sincos(b, sb, cb);
+  float3 x = float3(co * cb, sb, s * cb), y = float3(-s, 0.3 * sb, co);
+  float size = 3.4 + 2.2 * own;
+  float2 k = what.rg * 2 - 1;
+  w += (x * k.x * 0.62 + y * k.y) * size;
+  float3 p = FromWorld(w - eye);
+  float A = View.y / (View.y - View.x), away = length(p);
+  bool gone = turned.r > GrassSet.y || p.z < 40 || away > 1150;
+  o = gone ? float4(0, 0, -2, 1) : float4(p.x / View.z, p.y / View.w, p.z * A - View.x * A, p.z);
+  n = normalize(cross(y, x));
+  t = float4(k, 1, away);
+  c = float4(tone.rgb * GrassLight[1].rgb * (0.75 + 0.35 * abs(n.y)) * 1.2, own);
+}
+float4 PS_Litter(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float3 w : TEXCOORD2, float3 n : TEXCOORD3) : COLOR {
+  float3 color = c.rgb;
+  float4 g = tex2D(DetailMap, (abs(n.y) > 0.6 ? w.xz : w.xy + w.zz) / 21 + c.a);
+  if (t.z > 0.5) {
+    // the outline of a leaf with a stalk, and its veins
+    float y = t.y * 0.5 + 0.5, wide = sin(saturate(y * 1.12 - 0.12) * 3.1415927) * lerp(0.95, 0.60, y) * (0.88 + 0.12 * sin(y * 40 + c.a * 9));
+    clip(max(wide, y < 0.16 ? 0.07 : 0) - abs(t.x));
+    color *= 1 - 0.35 * saturate(1 - abs(t.x) * 12) - 0.16 * saturate(1 - abs(frac(y * 5 - abs(t.x) * 1.4) - 0.5) * 9);
+    color *= 0.75 + 0.5 * g.a;
+  }
+  else color *= 0.45 + 1.1 * g.a;
+  color = lerp(color, Above.rgb, saturate((t.w - Sea.y) / max(Sea.z - Sea.y, 1)));
+  return float4(color, 1);
+}
+
 // Where things touch the ground a shadow map is too coarse. A short look over the picture towards the sun finds what stands there
 float Touching(float3 p, float3 n, float2 pixel) {
   float3 from = p + n * (0.8 + p.z * 0.002);
@@ -890,6 +945,8 @@ float LakeHeight(float2 w, float least) {
   }
   return sum;
 }
+// people and animals: place of the feet, w: how much they stir the water
+float4 Wading[8] : register(c76);
 float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 c = tex2D(Picture, t).rgb;
   float d = Raw(t), z = Far(d), under = Behind(t);
@@ -938,6 +995,17 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     wave.xy += float2(LakeHeight(w.xz + float2(px, 0), z * 0.012 + 1) - h, LakeHeight(w.xz + float2(0, px), z * 0.012 + 1) - h) / px * (1 - sea) * saturate(1.25 - z / 6000);
   }
   if (Rain.z > 0 && z < 1500) wave.xy += Rings(w.xz) * 0.16 * Rain.z * (1 - z / 1500);
+  // Rings run away from everybody who stands in it, and white water stays close to whoever moves
+  float stirred = 0;
+  [branch] if (z < 2500) for (int who = 0; who < 8; who++) {
+    float2 way = w.xz - Wading[who].xz;
+    float l = length(way), deepness = w.y - Wading[who].y;
+    [branch] if (Wading[who].w > 0 && l < 260 && deepness > 2 && deepness < 190) {
+      float much = Wading[who].w * saturate(deepness / 15);
+      wave.xy += way / max(l, 1) * sin(l * 0.17 - Above.w * 10) * exp(-l / 80) * 0.34 * much;
+      stirred = max(stirred, saturate(1 - l / (34 + 40 * much)) * saturate(much * 1.6 - 0.25));
+    }
+  }
   float3 bent = FromWorld(normalize(float3(-wave.x, 1, -wave.y)));
 
   // how much light there is. The sky of the night is almost black, but the night is not
@@ -1039,6 +1107,7 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
     float torn = Noises(w.xz / 19 + Above.w * 0.06).x * 0.6 + Noises(w.xz / 6.3 - Above.w * 0.05).x * 0.4;
     float rim = lerp(0.7, 0.9, sea) + lerp(1.0, 4.2, sea) * torn * (0.75 + 0.25 * sin(Above.w * 0.9 + w.x / 210 + w.z / 260));
     foam = max(foam, smoothstep(rim, rim * 0.45, down) * lerp(0.50, 0.95, sea) * (0.55 + 0.45 * smoothstep(0.15, 0.5, lace)) * (1 - seam));
+    foam = max(foam, stirred * smoothstep(0.30, 0.62, lace) * 1.1);
     float3 white = air * lerp(1.15, 1.60, lace) + float3(0.13, 0.145, 0.18) * night + SunColor.rgb * 0.12 * saturate(Clouds.w) * (1 - night);
     white *= roomy;
     water = lerp(water, min(white, 0.95), saturate(foam) * 0.74 * away * (0.70 + 0.30 * side));
@@ -1083,7 +1152,6 @@ float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
 float4 HeightSize : register(c62);
 // how strong the pictures for near surfaces are, y: 1 = they lie in the world, 0 = on the thing, 2 = on the thing and along its grain
 float4 Detail : register(c74);
-sampler DetailMap : register(s5);
 // the crown of a tree: middle and radius, seen from the camera. y: a number of its own
 float4 Crown : register(c72);
 float4 CrownOwn : register(c73);
