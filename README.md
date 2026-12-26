@@ -1,4 +1,4 @@
-# archolos-visuals
+# gothic-union-visuals
 
 Also on [Nexus Mods](https://www.nexusmods.com/gothic2/mods/194).
 
@@ -10,10 +10,11 @@ Union plugin for *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the
 
 | Game | File |
 |---|---|
-| *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* (2.6) | `build\zVisuals.dll` |
-| *Gothic I* (1.08k_mod) | `build-g1\zVisuals.dll` |
+| *The Chronicles of Myrtana: Archolos*, *Gothic II: Night of the Raven* (2.6) | `zVisuals-<version>-Gothic2-Archolos.zip` |
+| *Gothic I* (1.08k_mod) | `zVisuals-<version>-Gothic1.zip` |
 
-Copy the file for your game to `System\Autorun\` in the folder of the game. Create the folder if it does not exist. Archolos already
+Download the package for your game from the [latest release](https://github.com/Mimikkk/gothic-union-visuals/releases/latest), close the game and unpack it into the
+folder of the game. The file ends up at `System\Autorun\zVisuals.dll`. Archolos already
 has [Union](https://worldofplayers.ru/threads/40376/), which loads the plugin; Gothic I and II need it installed first. A file for the
 wrong engine does nothing.
 
@@ -91,4 +92,4 @@ Build: `. tools\common.ps1; Invoke-Build` for Archolos and Gothic II. For Gothic
 (`-B build-g1`), in a Visual Studio prompt for x86.
 
 `tools/shots.sh <hour> <waypoint>...` changes between off and on in the real game; it needs
-[archolos-fastsave](https://github.com/Mimikkk/archolos-fastsave) next to this folder.
+[gothic-union-fastsave](https://github.com/Mimikkk/gothic-union-fastsave) next to this folder.
