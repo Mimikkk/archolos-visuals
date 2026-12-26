@@ -293,6 +293,10 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     const float up[4] = { place.world[1][0], place.world[1][1], place.world[1][2], 0 };
     Post_ReliefLight(light, lamp, up);
   }
+  // At the end of its drawing the engine moves the camera on for the next picture. What comes after that still belongs to this one
+  Place seenPlace{};
+  Sun seenSun{};
+  auto remember = [&] { if (!ours) return; const View eye = Eye(); seenSun = SunNow(camera, eye.halfWidth, eye.halfHeight); seenPlace = PlaceNow(camera); };
   g_early = false;
   // for tests: ZVISUALS_SHORE = stand at the nearest shore and look down at it
   static const bool shore = GetEnvironmentVariableA("ZVISUALS_SHORE", nullptr, 0) > 0;
@@ -314,6 +318,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
       for (int i = 0; i < 3; i++) { m[i][0] = right[i]; m[i][1] = up[i]; m[i][2] = look[i]; m[i][3] = eye[i]; }
     }
   }
+  remember();
   Hook_WorldRender(world, edx, camera);
   struct End { ~End() { Post_End(); } } end;
   static bool loading = false;
@@ -329,7 +334,7 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
     if (NestTest() != 1) { g_camera = nullptr; return; }
   }
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
-  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, SunNow(camera, eye.halfWidth, eye.halfHeight), PlaceNow(camera)); }
+  if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
   if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
   // two moments of the same view show what moves in the wind
   if (g_testFrame % 300 == 286 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-wind.bmp", g_testFrame / 300); Post_Save(path); }

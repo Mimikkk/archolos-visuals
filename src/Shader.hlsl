@@ -73,6 +73,8 @@ float3 Screen(float3 c) { return pow(max(c, 0), 0.4545455); }
 // noise that is even everywhere: neighbours are as different as possible
 float Even(float2 pixel) { return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))) + Frame.x); }
 float3 ToWorld(float3 p) { return float3(dot(World[0].xyz, p), dot(World[1].xyz, p), dot(World[2].xyz, p)); }
+// 1 = night: the sky is dark, and not only because of the weather
+float Night() { return min(1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b))), SunWay.w); }
 // 1 = the red hour before sunrise or after sunset
 float Dusk() { return saturate((Above.r - Above.b * 1.25) * 7); }
 // what the air between here and there looks like at last. The game has one very strong color for it: blue as paint by day, red as paint in the
@@ -86,7 +88,7 @@ float3 Haze(float3 way) {
   float3 day = lerp(Above.rgb, l * float3(0.95, 1.0, 1.08), 0.35 + 0.40 * Clouds.y);
   day = lerp(day * 0.92, day + SunColor.rgb * l * 0.15 * saturate(Clouds.w) * (1 - Clouds.y), to);
   float3 evening = lerp(l * float3(0.86, 0.80, 1.06), l * float3(1.72, 1.00, 0.62), to);
-  return lerp(day, evening, dusk * (1 - 0.6 * Clouds.y));
+  return lerp(lerp(day, evening, dusk * (1 - 0.6 * Clouds.y)), Above.rgb, Night());
 }
 // the sky without clouds: hazy at the horizon, deep above, and glowing where the sun goes down
 float3 SkyIn(float3 way, float3 sun) {
@@ -98,8 +100,6 @@ float3 SkyIn(float3 way, float3 sun) {
   c += SunColor.rgb * l * (pow(to, 5) * lerp(0.16, 0.95, dusk) + pow(to, 40) * lerp(0.35, 0.8, dusk)) * lerp(1, pow(1 - y, 2), dusk) * (1 - 0.8 * Clouds.y);
   return c;
 }
-// 1 = night: the sky is dark, and not only because of the weather
-float Night() { return min(1 - smoothstep(0.14, 0.34, max(Above.r, max(Above.g, Above.b))), SunWay.w); }
 
 void VS(float4 p : POSITION, float2 t : TEXCOORD0, out float4 op : POSITION, out float2 ot : TEXCOORD0) { op = p; ot = t; }
 
@@ -328,20 +328,22 @@ float4 PS_Steady(float2 t : TEXCOORD0) : COLOR {
   // where was it in the picture before?
   float3 w = ToWorld(Place(from - Steady.xy, z)) + float3(World[0].w - Earlier[0].w, World[1].w - Earlier[1].w, World[2].w - Earlier[2].w);
   float3 p = Earlier[0].xyz * w.x + Earlier[1].xyz * w.y + Earlier[2].xyz * w.z;
-  float2 was = OnScreen(p) + t - (from - Steady.xy) - Steady.xy;
-  [branch] if (p.z < 1 || any(was < 0) || any(was > 1)) return keep;
+  // what the pictures before never saw: the mean of its surrounding, or a stripe of noise would run along the edges
+  float4 fresh = float4(lerp(now, max(FromYcc(mean / 9), 0), 0.6), keep.a);
+  float2 was = t + OnScreen(p) - (from - Steady.xy);
+  [branch] if (p.z < 1 || any(was < 0) || any(was > 1)) return fresh;
   float4 there = tex2Dlod(Soft, float4(was, 0, 0));
   float3 old = ToYcc(SharpHistory(was));
   // only colors that are possible here now: otherwise whoever walks away would leave a shadow behind
   mean /= 9;
-  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * 1.15 + 0.002;
+  float3 wide = sqrt(max(square / 9 - mean * mean, 0)) * 1.0 + 0.002;
   float3 off = old - mean, part = abs(off) / wide;
   float most = max(part.x, max(part.y, part.z));
   if (most > 1) old = mean + off / most;
   // something else was there before
   float same = saturate(1.25 - abs(there.a - min(p.z, 60000)) / (min(p.z, 60000) * 0.06 + 25));
   float move = length((was - t) / Pixel.xy);
-  float stay = Steady.z * lerp(0.60, 1, same) * lerp(1, 0.90, saturate(move / 12)) * lerp(1, 0.93, saturate(most - 1));
+  float stay = Steady.z * lerp(0.60, 1, same) * lerp(1, 0.80, saturate(move / 20)) * lerp(1, 0.93, saturate(most - 1));
   // bright single pixels must not win
   float a = stay / (1 + old.x), b = (1 - stay) / (1 + m.x);
   return float4(max(FromYcc((old * a + m * b) / (a + b)), 0), keep.a);
@@ -424,7 +426,11 @@ float Thick(float2 p, float h, float cover, uniform bool fine, float2 at) {
   d += Heap(p * 2.3 + 7.1, y * 2.3) * 0.22;
   [branch] if (d + 0.22 <= need) return 0;
   d += Heap(p * 5.3 + 3.7, y * 5.3) * 0.12;
-  if (fine) d += Heap(at * 11.9 + 1.3, h * 1.6) * 0.065 + Heap(at * 26.0 + 5.9, h * 2.4) * 0.035;
+  // the finest folds only fray the edges. Bent by noise, or they would be rings
+  if (fine) {
+    at += (Noises(at * 4.3) - 0.5) * 0.09;
+    d += 0.055 - (0.10 - Noise3(at * 11.9 + 1.3, h * 1.6) * 0.13 - Noise3(at * 27.0 + 5.9, h * 2.4) * 0.07) * (1 - saturate((d - need) * 4));
+  }
   else d += 0.055;
   return saturate((d - need) * 5.5);
 }
@@ -571,9 +577,9 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
     * lerp(float3(1.18, 0.96, 0.70), float3(0.86, 1.0, 0.92), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 }
-float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1) : COLOR {
+float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
   float4 g = tex2D(Picture, t.xy);
-  clip(g.a - 0.42);
+  clip(g.a - lerp(0.42, lerp(0.22, 0.62, Even(at)), Frame.y));
   // light from behind shines through the thin upper half
   float3 color = g.rgb * c.rgb * lerp(0.62, 1.12, t.z) * (1 + 0.9 * c.a * t.z * SunColor.rgb * saturate(Clouds.w));
   // the fog of the game
@@ -691,7 +697,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     // the color of the thing itself is not known. A brightened picture is near enough
     float3 self = c / max(bright, 0.12) * lerp(0.35, 0.75, saturate(bright * 1.6));
     c *= shade;
-    float cloudy = 0;
+    float cloudy = 0, inSun = 0.5;
     [branch] if (Rain.y > 0 && clear > 0) cloudy = CloudShade(w) * Rain.y;
     c *= lerp(1, float3(0.80, 0.83, 0.88), cloudy * clear);
     [branch] if (ShadowSet.x > 0 && clear > 0) {
@@ -709,11 +715,16 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       // what is turned away from the sun gets none anyway
       sun = min(sun, smoothstep(-0.10, 0.25, facing) * 0.6 + 0.4);
       // Two lights: the sky, cool and from everywhere, and the sun. How warm they are changes with the hour
-      float3 skyLight = lerp(float3(0.80, 0.94, 1.26), 1, 0.25) * 0.50, sunLight = lerp(1, SunColor.rgb / max(dot(SunColor.rgb, kLight), 0.05), 0.70) * 1.15;
+      float3 skyLight = lerp(float3(0.80, 0.94, 1.26), 1, 0.25) * 0.43, sunLight = lerp(1, SunColor.rgb / max(dot(SunColor.rgb, kLight), 0.05), 0.70) * 1.24;
       float direct = saturate((sun - 0.4) / 0.6) * saturate(facing * 0.75 + 0.30);
+      inSun = direct;
       float3 both = skyLight * lerp(1, 1.30, 1 - free) + sunLight * direct * (1 - 0.7 * cloudy);
       c = Screen(Linear(c) * lerp(1, both, saturate(ShadowSet.x) * (1 - 0.35 * cloudy) * clear));
     }
+    // Everything green has the same yellow in it. In the shade leaves look bluer, because only the sky lights them
+    float green = saturate((c.g / max(c.r, 0.01) - 0.92) * 6) * saturate((c.g / max(c.b, 0.01) - 1.15) * 3) * (1 - Night()) * clear;
+    c.b += 0.16 * c.g * green * (1 - inSun * 0.7);
+    c.r *= lerp(1, lerp(0.88, 0.97, inSun), green);
     // lightning
     c *= 1 + Rain.x * Rain.w * 1.6 * clear;
     c += self * corner.rgb * Light.y * lerp(1, shade, 0.5);
@@ -787,20 +798,23 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
       c = 1 - (1 - saturate(c)) * (1 - saturate(lit));
     }
   }
-  // what the fog of the game hides completely is as good as sky
-  [branch] if (!sky && Clouds.x > 0) {
-    float much = FogOver(Far(d0) * length(Place(t, 1)));
-    [branch] if (much > 0) {
-      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * smoothstep(0, 0.12, normalize(ToWorld(Place(t, 1))).y);
-      c = lerp(c, c * (1 - cloud.a) + cloud.rgb, much);
-    }
-  }
   // sky and land meet in the same haze, a little paler than the fog of the game
   [branch] if (Clouds.x > 0) {
     float3 way = normalize(ToWorld(Place(t, 1))), haze = Haze(way);
     if (sky) c = lerp(haze, c, smoothstep(0.0, 0.12, way.y));
     // the game has put its own color there, as strong as the fog is
     else c = max(c + (haze - Above.rgb) * saturate((Far(d0) * length(Place(t, 1)) - Sea.y) / max(Sea.z - Sea.y, 1)), 0);
+  }
+  // what the fog of the game hides completely is as good as sky: it gets the same sky and the same clouds
+  [branch] if (!sky && Clouds.x > 0) {
+    float much = FogOver(Far(d0) * length(Place(t, 1)));
+    [branch] if (much > 0) {
+      float3 way = normalize(ToWorld(Place(t, 1)));
+      float rise = smoothstep(0, 0.12, way.y);
+      float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * rise;
+      float3 behind = lerp(c, SkyIn(way, normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0))), rise * (1 - Night()));
+      c = lerp(c, behind * (1 - cloud.a) + cloud.rgb, much);
+    }
   }
   // mist lies low, thicker with distance, and moves slowly
   [branch] if (Weather.x > 0) {
@@ -872,7 +886,7 @@ float4 PS_Water(float2 t : TEXCOORD0) : COLOR {
   float3 p = Place(t, z), n = Surface(t, Pixel.xy, z, p);
   // waterfalls stay as they are
   float is = smoothstep(0.55, 0.80, ToWorld(n).y);
-  if (is <= 0) return float4(c, 1);
+  if (is <= 0) return float4(lerp(Haze(ToWorld(normalize(p))), c, Clear(z)), 1);
   float3 eye = normalize(p), w = ToWorld(p) + float3(World[0].w, World[1].w, World[2].w);
 
   // the sea has one height everywhere
@@ -1035,7 +1049,7 @@ float Raised(float2 t) {
   // Pixel.z: the level of the picture with 256 pixels
   float all = ToneWide(t, Pixel.z + 5, 0.22), wide = ToneWide(t, Pixel.z + 3, 0.055), mid = ToneWide(t, Pixel.z + 1.5, 0.014), fine = Tone(t, Pixel.z);
   // large dark places are stains or paint more often than holes, so they hardly count
-  float h = (wide - all) * 0.15 + (mid - wide) * 0.85 + (fine - mid) * 0.75;
+  float h = (wide - all) * 0.15 + (mid - wide) * 0.95 + (fine - mid) * 0.30;
   return saturate(0.55 + h / (all * 0.85 + 0.07) * 0.8);
 }
 float4 PS_Height(float2 t : TEXCOORD0) : COLOR {
@@ -1125,7 +1139,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   // slope of the height per cm. The table holds the difference over 2 / 256 of a picture
   // models bring round normals. Those of the world are flat
   n = dot(round_, round_) > 0.25 ? normalize(round_) : n;
-  float3 bent = normalize(n - (gu * (r.g - 0.5) + gv * (r.b - 0.5)) * 128 * most_ * (0.55 + 0.20 * steep) * part * lerp(1, drawn, 0.6));
+  float3 bent = normalize(n - (gu * (r.g - 0.5) + gv * (r.b - 0.5)) * 100 * most_ * (0.55 + 0.20 * steep) * part * lerp(1, drawn, 0.6));
   float3 toLamp = ReliefLamp.xyz - p;
   float far_ = length(toLamp), lamp = saturate(1 - far_ / ReliefLamp.w);
   toLamp /= max(far_, 1);
@@ -1151,7 +1165,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float shine = pow(saturate(dot(bent, normalize(ReliefSun.xyz - v))), 26) * ReliefSun.w + pow(saturate(dot(bent, normalize(toLamp - v))), 22) * lamp * 1.5;
   // pictures of ground are often pale and flat. What lies deeper gets darker, what is high a little brighter
   c.rgb *= 1 + (r.r - 0.55) * 0.22 * part * saturate(Relief.x * 0.6);
-  c.rgb *= light.rgb * clamp(1 + change, 0.55, 1.45) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.55);
+  c.rgb *= light.rgb * clamp(1 + change, 0.55, 1.45) * (1 - saturate(dark * 2.6) * 0.5 * strong * part) * hollow * (1 + fine * 0.25);
   c.rgb += light.rgb * shine * gloss * (0.35 + 0.65 * r.r);
   c.a *= light.a;
   return c;
@@ -1167,14 +1181,15 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
 }
 
 // Leaves and grasses of the game, everything with holes. The sun behind them shines through
-float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1) : COLOR {
+float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float2 at : VPOS) : COLOR {
   float4 c = tex2D(Picture, uv);
   float3 v = normalize(p), base = c.rgb * light.rgb;
   // only what is green or yellow, not chains and fences
   float leaf = saturate((c.g - max(c.b, c.r * 0.80)) * 9), to = saturate(dot(v, ReliefSun.xyz));
   base *= 1 + leaf * ReliefSun.w * (0.12 + 1.25 * to * to * to) * float3(1.05, 1.15, 0.55);
   base = lerp(saturate(base), FogColor.rgb, FogColor.a * saturate(((FogRange.z > 0.5 ? length(p) : p.z) - FogRange.x) / (FogRange.y - FogRange.x)));
-  return float4(base, c.a * light.a);
+  // the game cuts at one value of alpha. With noise around it, and the mean of many pictures, the edge gets soft
+  return float4(base, saturate(c.a * light.a + (Even(at) - 0.5) * 0.45 * Frame.y));
 }
 
 // Walls of caves and houses have a map with their light. Its coordinates come first, and the light that moves is added to it
@@ -1210,7 +1225,7 @@ void VS_Spark(float2 k : POSITION, float4 seed : TEXCOORD0, float3 root : TEXCOO
       size = (0.55 + 0.75 * seed.y) * (1 - life * 0.6);
       // yellow, then red, then gone. Not every spark is there all the time
       color.rgb = lerp(float3(1.0, 0.72, 0.30), float3(1.0, 0.22, 0.04), saturate(life * 1.5)) * smoothstep(0, 0.08, life) * (1 - smoothstep(0.55, 1, life));
-      color.rgb *= (0.55 + 0.45 * sin(time * 23 + seed.w * 60)) * step(own, 0.15 + 0.40 * big) * step(0.3, big) * 1.7;
+      color.rgb *= (0.55 + 0.45 * sin(time * 23 + seed.w * 60)) * step(own, (0.15 + 0.40 * big) * lerp(0.4, 1, Night())) * step(0.3, big) * 1.7;
     } else {
       float turn = seed.w * 6.28 + time * (0.35 + 0.5 * own) * (seed.y > 0.5 ? 1 : -1), high = (seed.z - 0.5) * 2;
       float far_ = (12 + 75 * seed.y) * (0.75 + 0.25 * sin(time * 0.8 + seed.z * 20));
@@ -1345,7 +1360,7 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
   }
   // by day the glow drowns in the light. In rain there is more to shine on
   float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;
-  return float4(sum * 9.5 * Inside.y * (1 - 0.85 * day) * (1 + 0.5 * Clouds.y) + beams, saturate(heat));
+  return float4(sum * 9.5 * Inside.y * (1 - 0.95 * day) * (1 + 0.5 * Clouds.y) + beams, saturate(heat));
 }
 
 // How bright the picture is: the mean of the logarithm, as the eye does it. The sky counts less, the middle more. Pixel.z: how much of the
@@ -1399,7 +1414,7 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   float3 a = tex2D(Picture, t + float2(Pixel.x, 0)).rgb, b = tex2D(Picture, t - float2(Pixel.x, 0)).rgb;
   float3 d = tex2D(Picture, t + float2(0, Pixel.y)).rgb, e = tex2D(Picture, t - float2(0, Pixel.y)).rgb;
   float3 lo = min(c, min(min(a, b), min(d, e))), hi = max(c, max(max(a, b), max(d, e)));
-  c = clamp(c + (c * 4 - a - b - d - e) * (Frame.y > 0 ? 0.21 : 0.11) * Amount.z, lo, hi);
+  c = clamp(c + (c * 4 - a - b - d - e) * (Frame.y > 0 ? 0.16 : 0.11) * Amount.z, lo, hi);
 
   // the air around lamps and fires, and beams of the sun. Air that shines also hides a little of what is behind it
   float3 shine = tex2D(Air, t).rgb;
@@ -1410,9 +1425,9 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
     float2 meter = tex2Dlod(Meter, float4(0.5, 0.5, 0, 0)).rg;
     float mean = clamp(meter.x, 0.02, 0.9), dark = Night();
     // fog lies over everything like milk. The darkest parts of the picture are allowed to be dark
-    float black = min(max(meter.y - 0.075, 0) * 0.75, 0.050) * lerp(1, 0.35, dark) * saturate(Inside.w);
+    float black = min(max(meter.y - 0.075, 0) * 0.75, 0.050) * lerp(1, 0.35, dark) * saturate(Inside.w) * Rain.w;
     c = max(c - black * saturate(1 - dot(c, kLight) * 1.6), 0);
-    float want = lerp(0.155, lerp(lerp(0.29, 0.22, Dusk()), 0.12, dark), Rain.w), most = lerp(1.25, lerp(1.85, 1.10, dark), Rain.w);
+    float want = lerp(0.155, lerp(lerp(0.32, 0.23, Dusk()), 0.14, dark), Rain.w), most = lerp(1.25, lerp(2.05, 1.35, dark), Rain.w);
     float exposure = lerp(1, clamp(pow(want * (1 - mean) / (mean * (1 - want)), 0.75), 0.62, most), saturate(Inside.w));
     float was = max(c.r, max(c.g, c.b)), is = was * exposure / (1 + was * (exposure - 1));
     c *= is / max(was, 0.0001);
@@ -1466,8 +1481,10 @@ float4 PS_Final(float2 t : TEXCOORD0) : COLOR {
   c = lerp(c, lum * float3(0.82, 0.95, 1.28), 0.38 * Night() * Rain.w * (1 - smoothstep(0.18, 0.45, lum)) * saturate(1 - (c.r - c.b) * 4));
   // the lamps of a room are not the only color in it
   float room = (1 - Rain.w) * saturate(Inside.w);
-  c.b = max(c.b, lerp(c.b, 0.30 * c.r, room));
-  c = lerp(c, dot(c, kLight), 0.12 * room);
+  float3 white = Linear(c) * lerp(1, float3(0.90, 1.0, 1.30), room);
+  white *= dot(Linear(c), float3(0.2126, 0.7152, 0.0722)) / max(dot(white, float3(0.2126, 0.7152, 0.0722)), 0.00001);
+  c = Screen(white);
+  c = lerp(c, dot(c, kLight), 0.10 * room);
 
   // glow around light, brighter without burning out
   float3 glow = soft.rgb * soft.a * 0.38 * More.x;

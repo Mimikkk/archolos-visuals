@@ -12,6 +12,9 @@
 
 namespace ENGINE {
 
+// Post.cpp
+extern bool g_ownProjection;
+
 template <class T> static void Drop(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
 struct Model { IDirect3DVertexBuffer9* buffer = nullptr; UINT triangles = 0; bool ready = false; int points = 0, meshes = 0; unsigned seen = 0; };
@@ -232,11 +235,13 @@ bool Shadow_PersonBegin(IDirect3DDevice9* device, const Place& place) {
     p.m[3][c] += g_near.rows[c][3];
   }
   p.m[3][3] = 1;
+  g_ownProjection = true;
   device->SetTransform(D3DTS_PROJECTION, &p);
   return true;
 }
 void Shadow_PersonEnd(IDirect3DDevice9* device) {
   device->SetTransform(D3DTS_PROJECTION, &g_oldProjection);
+  g_ownProjection = false;
   device->SetRenderTarget(0, g_oldTarget);
   device->SetDepthStencilSurface(g_oldDepth);
   device->SetViewport(&g_oldView);

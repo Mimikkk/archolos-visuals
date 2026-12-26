@@ -81,12 +81,21 @@ static HRESULT WINAPI SetState_h(IDirect3DDevice9* device, D3DRENDERSTATETYPE st
 typedef HRESULT(WINAPI* SetTransformFn)(IDirect3DDevice9*, D3DTRANSFORMSTATETYPE, const D3DMATRIX*);
 static SetTransformFn Hook_SetTransform = nullptr;
 static bool g_moving = false;
+// while the shadow of a person is drawn
+bool g_ownProjection = false;
 // in parts of the screen from -1 to 1
 static float g_move[2] = {};
 static D3DMATRIX g_moved{};
+// as the game has set it last
+static D3DMATRIX g_plain{};
+static bool g_havePlain = false;
 static HRESULT WINAPI SetTransform_h(IDirect3DDevice9* device, D3DTRANSFORMSTATETYPE state, const D3DMATRIX* m) {
   // only a camera, and not one that has been read back after it was moved
-  if (!g_moving || device != g_device || state != D3DTS_PROJECTION || !m || m->m[2][3] != 1.0f || m->m[3][3] != 0.0f || !memcmp(m, &g_moved, sizeof(g_moved))) return Hook_SetTransform(device, state, m);
+  if (device != g_device || state != D3DTS_PROJECTION || !m || !memcmp(m, &g_moved, sizeof(g_moved))) return Hook_SetTransform(device, state, m);
+  if (m->m[2][3] != 1.0f || m->m[3][3] != 0.0f) { if (!g_ownProjection) g_havePlain = false; return Hook_SetTransform(device, state, m); }
+  g_plain = *m;
+  g_havePlain = true;
+  if (!g_moving) return Hook_SetTransform(device, state, m);
   g_moved = *m;
   g_moved.m[2][0] += g_move[0];
   g_moved.m[2][1] += g_move[1];
@@ -177,6 +186,11 @@ static void Kind(int kind) {
   Set(true, 1, D3DSAMP_MIPMAPLODBIAS, 0);
 }
 
+// the golden ratio: the noise of the next picture lies between that of the ones before
+static void SetFrame() {
+  const float frame[4] = { g_steadyOn ? fmodf(g_turn * 0.618034f, 1.0f) : 0, g_steadyOn ? 1.0f : 0.0f, 0, 0 };
+  g_device->SetPixelShaderConstantF(71, frame, 1);
+}
 // The shader of the relief has to add the fog by itself. The game changes it between one thing and the next, so it is asked for each drawing:
 // with the numbers of an earlier moment, rocks in the distance were black in the red sky of the evening
 static void ReliefFog() {
@@ -188,6 +202,7 @@ static void ReliefFog() {
   g_device->GetRenderState(D3DRS_FOGEND, &end);
   const float numbers[8] = { (color >> 16 & 255) / 255.0f, (color >> 8 & 255) / 255.0f, (color & 255) / 255.0f, fog ? 1.0f : 0.0f, *(float*)&start, *(float*)&end, way ? 1.0f : 0.0f, 0 };
   g_device->SetPixelShaderConstantF(60, numbers, 2);
+  SetFrame();
 }
 
 // true: the shader is set, and the drawing has to be followed by ReliefOff
@@ -632,9 +647,7 @@ struct Session {
     const float amount[8] = { g_set.shadows, g_set.clarity, g_set.sharpness, g_set.colors, g_set.glow, (float)(GetTickCount() / 16 % 64), g_set.sky, g_set.corners };
     g_device->SetPixelShaderConstantF(1, amount, 2);
     g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
-    // the golden ratio: the noise of the next picture lies between that of the ones before
-    const float frame[4] = { g_steadyOn ? fmodf(g_turn * 0.618034f, 1.0f) : 0, g_steadyOn ? 1.0f : 0.0f, 0, 0 };
-    g_device->SetPixelShaderConstantF(71, frame, 1);
+    SetFrame();
     const float none[4] = {};
     g_device->SetPixelShaderConstantF(4, none, 1);
     g_device->SetPixelShaderConstantF(5, &sun.x, 3);
@@ -731,6 +744,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
   g_device->SetPixelShaderConstantF(5, &sun.x, 3);
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
+  SetFrame();
   Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
   if (began) g_device->EndScene();
   before->Apply();
@@ -836,8 +850,15 @@ void Post_Begin() {
   const int turn = g_turn % 8 + 1;
   g_move[0] = (Halton(turn, 2) - 0.5f) * 2 / g_size.Width;
   g_move[1] = (Halton(turn, 3) - 0.5f) * 2 / g_size.Height;
+  // the game sets its camera only when it has changed
+  if (g_havePlain) { const D3DMATRIX m = g_plain; g_device->SetTransform(D3DTS_PROJECTION, &m); }
 }
-void Post_End() { g_moving = false; }
+void Post_End() {
+  if (!g_moving && !g_steadyOn) return;
+  g_moving = false;
+  g_steadyOn = false;
+  if (g_havePlain) { const D3DMATRIX m = g_plain; Hook_SetTransform(g_device, D3DTS_PROJECTION, &m); }
+}
 
 bool Post_HasClouds() { return g_set.shader && g_set.clouds > 0 && !g_is11 && !g_broken && g_depthSurface && g_vs; }
 
