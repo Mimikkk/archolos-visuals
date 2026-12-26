@@ -135,6 +135,8 @@ static Growth Dense(zCMaterial* m) {
     else if (strstr(text, "WALDBODEN") || strstr(text, "WBODEN") || strstr(text, "FORESTGROUND") || strstr(text, "DARKWOOD_BODEN") || strstr(text, "MOSS")) { dense = 0.5f; forest = true; }
     if (strstr(text, "TRANS")) dense *= 0.5f;
     if (strstr(text, "ROOF") || strstr(text, "WALL") || strstr(text, "PATH")) dense = 0;
+    // Gothic I calls its paths over grass like that: ..ODPA for the path itself
+    if (strstr(text, "ODPA")) dense = 0;
   }
   return known[texture] = { dense, forest };
 }
@@ -200,6 +202,34 @@ void Scene_Litter(int x, int z, std::vector<LitterGround>& out) {
       if (high > Scene_Sea() - 150) out.push_back(g);
     }
   }
+}
+
+int Scene_Items(const float eye[3], float out[16][4]) {
+  if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_items) return 0;
+  struct Item { float way, x, y, z; };
+  static std::vector<Item> all;
+  static int found = 0;
+  static float last[16][4] = {};
+  static ULONGLONG looked = 0;
+  const ULONGLONG time = GetTickCount64();
+  // there are thousands of them, and they hardly ever move
+  if (time - looked > 250) {
+    looked = time;
+    all.clear();
+    int guard = 0;
+    for (auto* l = ogame->GetGameWorld()->voblist_items->GetNextInList(); l && guard < 20000; l = l->GetNextInList(), guard++) {
+      oCItem* i = l->GetData();
+      if (!i || !i->homeWorld) continue;
+      const float x = i->trafoObjToWorld[0][3], z = i->trafoObjToWorld[2][3], dx = x - eye[0], dz = z - eye[2], way = dx * dx + dz * dz;
+      if (way < 1800.0f * 1800.0f) all.push_back({ way, x, i->trafoObjToWorld[1][3], z });
+    }
+    std::sort(all.begin(), all.end(), [](const Item& a, const Item& b) { return a.way < b.way; });
+    found = std::min((int)all.size(), 16);
+    memset(last, 0, sizeof(last));
+    for (int i = 0; i < found; i++) { last[i][0] = all[i].x; last[i][1] = all[i].y; last[i][2] = all[i].z; last[i][3] = 62; }
+  }
+  memcpy(out, last, sizeof(last));
+  return found;
 }
 
 int Scene_Feet(const float eye[3], float out[8][4], float speed[8]) {

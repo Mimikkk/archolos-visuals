@@ -32,6 +32,8 @@ namespace ENGINE {
   // who treads on it: the nearest people and animals, place and radius. Returns how many
   // speed: 0 = stands, 1 = runs
   int Scene_Feet(const float eye[3], float out[8][4], float speed[8]);
+  // things that lie on the ground near the camera: grass must not hide them
+  int Scene_Items(const float eye[3], float out[16][4]);
   // the light outdoors at this hour, for places with no and with all of it
   void Scene_Light(float dark[3], float bright[3]);
   // places on the ground of a forest, for fireflies: grass or moss with trees around, not a beach

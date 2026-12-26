@@ -536,10 +536,10 @@ float4 PS_Shadow(float3 t : TEXCOORD0) : COLOR {
 
 // Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
-// people and animals: place, radius
-float4 Feet[8] : register(c100);
+// people and animals, then things that lie there: place, radius
+float4 Feet[24] : register(c100);
 // the light of this hour where the world has none and where it has all
-float4 GrassLight[2] : register(c108);
+float4 GrassLight[2] : register(c124);
 void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0, out float4 o : POSITION, out float4 t : TEXCOORD0, out float4 c : TEXCOORD1) {
   float3 eye = float3(World[0].w, World[1].w, World[2].w);
   // see GrassCorner in Grass.cpp. The corners go around the card: bottom left, top left, top right, bottom right
@@ -551,7 +551,7 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // meadows are not even: high here, low there
   float2 q = root.xz / 520;
   float patch_ = 0.5 + 0.5 * sin(q.x + 1.7 * sin(q.y * 0.7)) * sin(q.y * 1.3 + 1.1 * sin(q.x * 0.9));
-  float high = (kind == 1 ? 78 : kind == 2 ? 56 : kind == 3 ? 60 : 62) * lerp(0.60, 1.15, k.z) * lerp(0.62, 1.12, patch_) * GrassSet.y * small, wide = high * 0.56;
+  float high = (kind == 1 ? 66 : kind == 2 ? 50 : kind == 3 ? 52 : 52) * lerp(0.60, 1.15, k.z) * lerp(0.62, 1.12, patch_) * GrassSet.y * small, wide = high * 0.56;
   float s, co;
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
@@ -561,13 +561,13 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   float2 lean = float2(0.8, 0.5) * (wave * 0.22 + 0.10) * (1 + 1.4 * Clouds.y) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
   // whoever walks through it treads it down and to the side
   float flat_ = 0;
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 24; i++) {
     float2 d = root.xz - Feet[i].xz;
     float l = length(d), near = Feet[i].w > 1 ? saturate(1 - l / Feet[i].w) * step(abs(root.y - Feet[i].y), 120) : 0;
     lean += d / max(l, 1) * near * 1.1;
     flat_ = max(flat_, near);
   }
-  high *= 1 - 0.55 * flat_;
+  high *= 1 - 0.72 * flat_;
   w.xz += lean * high * k.y * k.y;
   w.y += high * k.y * (1 - 0.18 * dot(lean, lean)) - 2;
   float3 p = FromWorld(w - eye);
@@ -578,8 +578,8 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   // the tone of the ground, not its darkness: a picture of grass is dark because it shows the shade between the blades
   float3 ground = max(tone.rgb, 0.02);
   float l = dot(ground, kLight);
-  c.rgb = pow(ground / l, 0.75) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
-    * lerp(float3(1.18, 0.96, 0.70), float3(0.86, 1.0, 0.92), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
+  c.rgb = pow(ground / l, 0.55) * lerp(0.95, 1.45, saturate(l * 2)) * lerp(GrassLight[0].rgb, GrassLight[1].rgb, tone.a) * lerp(0.86, 1.14, frac(k.z * 7.7))
+    * lerp(float3(1.09, 0.98, 0.80), float3(0.88, 1.0, 0.94), 0.5 + 0.5 * sin(root.x / 310 + 1.3 * sin(root.z / 270)) * sin(root.z / 350));
   c.a = pow(saturate(dot(normalize(p), SunWay.xyz)), 3);
 }
 float4 PS_Grass(float4 t : TEXCOORD0, float4 c : TEXCOORD1, float2 at : VPOS) : COLOR {
