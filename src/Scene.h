@@ -32,8 +32,9 @@ namespace ENGINE {
   // Rock, one triangle. turned: direction, the same for all triangles that meet in a point. rim, edge: 0 = more rock, 1 = something else, 2 = the ground
   struct RockPoint { float at[3], u, v, turned[3], light; int rim; };
   struct RockTriangle { RockPoint p[3]; int edge[3]; const void* picture; int kind; };
-  // what gets a shape: rock, walls of stone, dark beams with pale plaster between them, roofs, planks
-  enum { SHAPE_NONE, SHAPE_ROCK, SHAPE_STONE, SHAPE_BEAMS, SHAPE_ROOF, SHAPE_PLANKS };
+  // what gets a shape: rock, walls of stone, dark beams with pale plaster between them, roofs, planks, walls of rough
+  // stones without rows
+  enum { SHAPE_NONE, SHAPE_ROCK, SHAPE_STONE, SHAPE_BEAMS, SHAPE_ROOF, SHAPE_PLANKS, SHAPE_RUBBLE };
   // A square of the world and those around it, copied, so that another thread can work on it while the game does what it wants
   struct RockSource {
     struct Polygon { const void* picture; int first, count; float n[3], area; int kind; bool water, fall, mine; };

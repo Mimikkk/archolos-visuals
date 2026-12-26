@@ -150,7 +150,7 @@ static void BuildRock(RockJob& cell) {
         piece.piece.c[i] = { p.at[0], p.at[1], p.at[2], p.u, p.v, PackTurned(p.turned, p.light) };
         mx += p.at[0] / 3; mz += p.at[2] / 3;
       }
-      auto r = [&](int i) { return (DWORD)(a.p[i].rim == 1 ? 255 : a.p[i].rim == 2 ? 128 : a.p[i].rim == 3 ? 64 : 0); };
+      auto r = [&](int i) { return (DWORD)(a.p[i].rim == 1 ? 255 : a.p[i].rim == 2 ? 128 : a.p[i].rim == 3 ? 64 : a.p[i].rim == 4 ? 191 : 0); };
       piece.piece.rim = r(0) << 16 | r(1) << 8 | r(2);
       DWORD free_[3];
       for (int i = 0; i < 3; i++) free_[i] = a.kind != SHAPE_ROCK ? 255 : (DWORD)(std::clamp((room(a.p[i]) - 40) / 360, 0.0f, 1.0f) * 255);
@@ -313,7 +313,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   IDirect3DTexture9* picture = nullptr;
   bool heightsNow = false;
   // how far stone, roofs and planks stand out, in cm. Beams are done by the pixel shader: their edges are sharper than any mesh
-  static const float kHigh[6] = { 0, 0, 17.0f, 0, 14.0f, 6.0f };
+  static const float kHigh[7] = { 0, 0, 17.0f, 0, 14.0f, 6.0f, 11.0f };
   for (DWORD s : { 1, 2 }) {
     const DWORD slot = D3DVERTEXTEXTURESAMPLER0 + s;
     for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(slot, a, D3DTADDRESS_WRAP);
@@ -347,7 +347,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
         if (walls && picture) {
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 1, heights);
           device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 2, picture);
-          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] * more : 0.5f, b.kind == SHAPE_ROOF ? 1.0f : 0.0f, size, 0 };
+          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE || b.kind == SHAPE_RUBBLE ? 0 : 2), wall[4] = { heights ? kHigh[b.kind] * more : 0.5f, b.kind == SHAPE_RUBBLE ? 1.0f : 0.0f, size, 0 };
           device->SetVertexShaderConstantF(76, wall, 1);
           device->SetPixelShaderConstantF(76, wall, 1);
         } }
