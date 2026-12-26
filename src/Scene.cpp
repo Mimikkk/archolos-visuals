@@ -17,6 +17,7 @@ static bool HasHoles(zCMaterial* m) { return m && m->texture && m->texture->hasA
 static bool CastsShadow(zCMaterial* m) { return m && m->matGroup != zMAT_GROUP_WATER && m->texture; }
 
 static float g_sea = -1e6f;
+static std::unordered_map<unsigned, std::vector<zCPolygon*>> g_waters;
 float Scene_Sea() { return Scene_World() ? g_sea : -1e6f; }
 
 // The polygons are in the leaves of the tree of the world. A polygon can be in several of them. The nodes above have coarser ones for the
@@ -62,6 +63,8 @@ unsigned Scene_World() {
     for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex && fabsf(p->polyPlane.normal[1]) > 0.95f && fabsf(p->vertex[0]->position[1] - g_sea) < 13) { const double a = p->GetArea(); sum += a * p->vertex[0]->position[1]; area += a; }
     if (area > 0) g_sea = (float)(sum / area);
   }
+  g_waters.clear();
+  for (zCPolygon* p : all) if (p->material && p->material->matGroup == zMAT_GROUP_WATER && p->polyNumVert > 2 && p->vertex) { const zVEC3& at = p->vertex[0]->position; g_waters[Key((int)floorf(at[0] / kCell), (int)floorf(at[2] / kCell))].push_back(p); }
   for (zCPolygon* p : all) {
     if (p->polyNumVert < 3 || !p->vertex || p->flags.portalPoly || p->flags.ghostOccluder || !CastsShadow(p->material)) continue;
     const zVEC3& at = p->vertex[0]->position;
@@ -238,83 +241,173 @@ static bool IsRock(zCMaterial* m) {
     && !has({ "GROUND", "PATH", "TILE", "BRICK" });
   return known[texture] = rock;
 }
-struct RockVertex { float n[3] = {}; };
-struct RockEdge { int rock = 0, other = 0, ground = 0; };
-static std::unordered_map<unsigned long long, RockVertex> g_rockVertices;
-static std::unordered_map<unsigned long long, RockEdge> g_rockEdges;
+static bool ShapedRock(zCPolygon* p) { return IsRock(p->material) && !p->lightmap && p->feature; }
+bool Scene_IsRock(void* polygon) { return ShapedRock((zCPolygon*)polygon); }
+
+bool Scene_CopyRock(int x, int z, RockSource& out) {
+  out.polygons.clear();
+  out.points.clear();
+  const auto cell = g_cells.find(Key(x, z));
+  if (cell == g_cells.end()) return false;
+  bool any = false;
+  for (zCPolygon* p : cell->second) if (ShapedRock(p)) { any = true; break; }
+  if (!any) return false;
+  auto copy = [&](zCPolygon* p, bool water) {
+    if (p->polyNumVert < 3) return;
+    const bool rock = ShapedRock(p), holes = HasHoles(p->material);
+    if (!water && holes && p->material->texture) { const zSTRING name = p->material->texture->GetObjectName(); water = name.ToChar() && strstr(name.ToChar(), "WFALL"); }
+    if (holes && !water) return;
+    RockSource::Polygon q{ p->material->texture, (int)out.points.size(), p->polyNumVert, { p->polyPlane.normal[0], p->polyPlane.normal[1], p->polyPlane.normal[2] }, rock ? p->GetArea() : 0, rock, holes, water };
+    for (int i = 0; i < p->polyNumVert; i++) {
+      RockPoint r{};
+      for (int c = 0; c < 3; c++) r.at[c] = p->vertex[i]->position[c];
+      if (p->feature) { r.u = p->feature[i]->texu; r.v = p->feature[i]->texv; r.light = p->feature[i]->lightStat.r / 255.0f; }
+      out.points.push_back(r);
+    }
+    out.polygons.push_back(q);
+  };
+  for (zCPolygon* p : cell->second) copy(p, false);
+  out.own = (int)out.polygons.size();
+  for (int i = x - 1; i <= x + 1; i++) for (int j = z - 1; j <= z + 1; j++) {
+    const auto c = g_cells.find(Key(i, j)), w = g_waters.find(Key(i, j));
+    if (c != g_cells.end() && (i != x || j != z)) for (zCPolygon* p : c->second) copy(p, false);
+    // water is not in the squares, because it throws no shadow
+    if (w != g_waters.end()) for (zCPolygon* p : w->second) copy(p, true);
+  }
+  return true;
+}
+
+// ---- from here to the end of Scene_Rock nothing of the game may be used: it runs in another thread
+namespace {
+struct Vec { float x, y, z; };
+Vec operator-(Vec a, Vec b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+Vec operator+(Vec a, Vec b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+Vec operator*(Vec a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+float Dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float Length(Vec a) { return sqrtf(Dot(a, a)); }
+Vec At(const RockPoint& p) { return { p.at[0], p.at[1], p.at[2] }; }
 // a point is known by its place, to the mm
-static unsigned long long Spot(const zVEC3& v) {
+unsigned long long Spot(Vec v) {
   unsigned long long h = 14695981039346656037ull;
-  for (int i = 0; i < 3; i++) h = (h ^ (unsigned long long)(long long)floorf(v[i] * 10 + 0.5f)) * 1099511628211ull;
+  for (float c : { v.x, v.y, v.z }) h = (h ^ (unsigned long long)(long long)floorf(c * 10 + 0.5f)) * 1099511628211ull;
   return h ^ h >> 29;
 }
-static unsigned long long Between(unsigned long long a, unsigned long long b) { return a < b ? a * 31 + b : b * 31 + a; }
-static bool ShapedRock(zCPolygon* p) { return IsRock(p->material) && !p->lightmap && p->feature; }
-static void PrepareRock() {
-  static unsigned world = 0;
-  if (world == Scene_World()) return;
-  world = Scene_World();
-  g_rockVertices.clear();
-  g_rockEdges.clear();
-  const ULONGLONG start = GetTickCount64();
-  unsigned count = 0;
-  for (auto& cell : g_cells) for (zCPolygon* p : cell.second) if (ShapedRock(p)) {
-    count++;
-    const float area = p->GetArea();
-    for (int i = 0; i < p->polyNumVert; i++) {
-      const unsigned long long a = Spot(p->vertex[i]->position), b = Spot(p->vertex[(i + 1) % p->polyNumVert]->position);
-      RockVertex& v = g_rockVertices[a];
-      for (int c = 0; c < 3; c++) v.n[c] += p->polyPlane.normal[c] * area;
-      g_rockEdges[Between(a, b)].rock++;
-    }
-  }
-  for (auto& cell : g_cells) for (zCPolygon* p : cell.second) if (!ShapedRock(p) && !HasHoles(p->material)) for (int i = 0; i < p->polyNumVert; i++) {
-    const auto e = g_rockEdges.find(Between(Spot(p->vertex[i]->position), Spot(p->vertex[(i + 1) % p->polyNumVert]->position)));
-    if (e == g_rockEdges.end()) continue;
-    e->second.other++;
-    if (fabsf(p->polyPlane.normal[1]) > 0.5f) e->second.ground++;
-  }
-  Log("rock: %u polygons, %u points, %u ms", count, (unsigned)g_rockVertices.size(), (unsigned)(GetTickCount64() - start));
+unsigned long long Between(unsigned long long a, unsigned long long b) { return a < b ? a * 31 + b : b * 31 + a; }
+unsigned long long Box(Vec v, float size) { return (unsigned long long)((int)floorf(v.x / size) & 0xFFFFF) << 40 | (unsigned long long)((int)floorf(v.y / size) & 0xFFFFF) << 20 | (unsigned long long)((int)floorf(v.z / size) & 0xFFFFF); }
 }
-void Scene_Rock(int x, int z, std::vector<RockTriangle>& out) {
+void Scene_Rock(const RockSource& from, std::vector<RockTriangle>& out, std::vector<float>& obstacles) {
   out.clear();
-  const auto cell = g_cells.find(Key(x, z));
-  if (cell == g_cells.end()) return;
-  PrepareRock();
-  static std::vector<RockPoint> points;
-  static std::vector<int> edges;
-  for (zCPolygon* p : cell->second) {
-    if (!ShapedRock(p)) continue;
-    const int count = p->polyNumVert;
-    points.assign(count, {});
-    edges.assign(count, 0);
+  obstacles.clear();
+  struct Edge { int rock = 0, ground = 0; };
+  std::unordered_map<unsigned long long, Vec> turned;
+  std::unordered_map<unsigned long long, Edge> known;
+  // the corners of rock, in boxes of two meters
+  std::unordered_map<unsigned long long, std::vector<Vec>> boxes;
+  for (const auto& p : from.polygons) if (p.rock) for (int i = 0; i < p.count; i++) {
+    const Vec at = At(from.points[p.first + i]);
+    const auto v = turned.emplace(Spot(at), Vec{});
+    if (v.second) boxes[Box(at, 200)].push_back(at);
+    v.first->second = v.first->second + Vec{ p.n[0], p.n[1], p.n[2] } * p.area;
+  }
+  // The triangles of the game do not always meet in corners: one long edge has two short ones beside it. The corner between them is put into
+  // the long edge as well, or the rock would come apart there
+  struct Spike { Vec at; float along; };
+  std::vector<Spike> spikes;
+  auto between = [&](Vec a, Vec b) {
+    spikes.clear();
+    const Vec way = b - a;
+    const float l = Length(way);
+    if (l < 8 || l > 12000) return;
+    unsigned long long before[8] = {};
+    for (float s = 0; s <= l; s += 60) for (int k = 0; k < 8; k++) {
+      const unsigned long long key = Box(a + way * (s / l) + Vec{ k & 1 ? 1.0f : -1.0f, k & 2 ? 1.0f : -1.0f, k & 4 ? 1.0f : -1.0f }, 200);
+      bool same = false;
+      for (int m = 0; m < (s > 0 ? 8 : k); m++) same |= before[m] == key;
+      before[k] = key;
+      if (same) continue;
+      const auto found = boxes.find(key);
+      if (found == boxes.end()) continue;
+      for (const Vec& v : found->second) {
+        const Vec d = v - a;
+        const float t = Dot(d, way) / l;
+        if (t < 2 || t > l - 2 || Length(d - way * (t / l)) > 0.6f) continue;
+        bool there = false;
+        for (const Spike& q : spikes) there |= fabsf(q.along * l - t) < 0.5f;
+        if (!there) spikes.push_back({ v, t / l });
+      }
+    }
+    std::sort(spikes.begin(), spikes.end(), [](const Spike& a, const Spike& b) { return a.along < b.along; });
+  };
+  auto each = [&](const RockSource::Polygon& p, auto&& doit) {
+    for (int i = 0; i < p.count; i++) {
+      const Vec a = At(from.points[p.first + i]), b = At(from.points[p.first + (i + 1) % p.count]);
+      between(a, b);
+      Vec last = a;
+      for (const Spike& k : spikes) { doit(last, k.at); last = k.at; }
+      doit(last, b);
+    }
+  };
+  for (const auto& p : from.polygons) if (p.rock) each(p, [&](Vec a, Vec b) { known[Between(Spot(a), Spot(b))].rock++; });
+  for (const auto& p : from.polygons) if (!p.rock && !p.water) {
+    bool near_ = false;
+    for (int i = 0; i < p.count && !near_; i++) near_ = turned.count(Spot(At(from.points[p.first + i]))) > 0;
+    if (near_) each(p, [&](Vec a, Vec b) { const auto e = known.find(Between(Spot(a), Spot(b))); if (e != known.end() && fabsf(p.n[1]) > 0.5f) e->second.ground++; });
+  }
+  std::vector<RockPoint> points;
+  std::vector<int> edges;
+  for (int n = 0; n < from.own; n++) {
+    const auto& p = from.polygons[n];
+    if (!p.rock) continue;
+    points.clear();
     float middle = 0;
-    for (int i = 0; i < count; i++) middle += p->vertex[i]->position[1] / count;
+    for (int i = 0; i < p.count; i++) middle += from.points[p.first + i].at[1] / p.count;
+    auto add = [&](Vec at, int i, float t) {
+      const RockPoint& f = from.points[p.first + i], & g = from.points[p.first + (i + 1) % p.count];
+      const Vec v = turned[Spot(at)];
+      const float l = Length(v);
+      RockPoint r{ { at.x, at.y, at.z }, f.u + (g.u - f.u) * t, f.v + (g.v - f.v) * t, { p.n[0], p.n[1], p.n[2] }, f.light + (g.light - f.light) * t, 0 };
+      if (l > 1) { r.turned[0] = v.x / l; r.turned[1] = v.y / l; r.turned[2] = v.z / l; }
+      points.push_back(r);
+    };
+    for (int i = 0; i < p.count; i++) {
+      const Vec a = At(from.points[p.first + i]);
+      add(a, i, 0);
+      between(a, At(from.points[p.first + (i + 1) % p.count]));
+      for (const Spike& k : spikes) add(k.at, i, k.along);
+    }
+    const int count = (int)points.size();
+    edges.assign(count, 0);
     for (int i = 0; i < count; i++) {
-      const zVEC3& at = p->vertex[i]->position, & next = p->vertex[(i + 1) % count]->position;
-      const RockEdge& e = g_rockEdges[Between(Spot(at), Spot(next))];
+      const int j = (i + 1) % count;
+      const Edge& e = known[Between(Spot(At(points[i])), Spot(At(points[j])))];
       // the foot of a wall: there is ground, and the wall goes up from it
-      edges[i] = e.ground && (at[1] + next[1]) / 2 < middle - 10 ? 2 : e.rock > 1 ? 0 : 1;
+      edges[i] = e.ground && (points[i].at[1] + points[j].at[1]) / 2 < middle - 10 ? 2 : e.rock > 1 ? 0 : 1;
     }
-    for (int i = 0; i < count; i++) {
-      RockPoint& r = points[i];
-      const zVEC3& at = p->vertex[i]->position;
-      const RockVertex& v = g_rockVertices[Spot(at)];
-      const float l = sqrtf(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
-      for (int c = 0; c < 3; c++) { r.at[c] = at[c]; r.turned[c] = l > 1 ? v.n[c] / l : p->polyPlane.normal[c]; }
-      r.u = p->feature[i]->texu; r.v = p->feature[i]->texv; r.light = p->feature[i]->lightStat.r / 255.0f;
-      const int a = edges[i], b = edges[(i + count - 1) % count];
-      r.rim = a == 1 || b == 1 ? 1 : a == 2 || b == 2 ? 2 : 0;
-    }
-    for (int i = 2; i < count; i++) {
-      RockTriangle t{};
-      t.p[0] = points[0]; t.p[1] = points[i - 1]; t.p[2] = points[i];
-      t.edge[0] = i == 2 ? edges[0] : 0; t.edge[1] = edges[i - 1]; t.edge[2] = i == count - 1 ? edges[count - 1] : 0;
-      t.picture = p->material->texture;
-      out.push_back(t);
+    for (int i = 0; i < count; i++) { const int a = edges[i], b = edges[(i + count - 1) % count]; points[i].rim = a == 1 || b == 1 ? 1 : a == 2 || b == 2 ? 2 : 0; }
+    RockTriangle t{};
+    t.picture = p.picture;
+    if (count == 3) { for (int i = 0; i < 3; i++) { t.p[i] = points[i]; t.edge[i] = edges[i]; } out.push_back(t); continue; }
+    // from the middle, so that no triangle is only a line
+    RockPoint m{};
+    float l = 0;
+    for (const RockPoint& r : points) { for (int c = 0; c < 3; c++) { m.at[c] += r.at[c] / count; m.turned[c] += r.turned[c]; } m.u += r.u / count; m.v += r.v / count; m.light += r.light / count; }
+    for (float c : m.turned) l += c * c;
+    l = std::max(sqrtf(l), 0.001f);
+    for (float& c : m.turned) c /= l;
+    for (int i = 0; i < count; i++) { t.p[0] = points[i]; t.p[1] = points[(i + 1) % count]; t.p[2] = m; t.edge[0] = edges[i]; t.edge[1] = t.edge[2] = 0; out.push_back(t); }
+  }
+  // what must stay free
+  for (const auto& p : from.polygons) {
+    // ground may lie in front of a wall
+    if (p.rock || (!p.water && fabsf(p.n[1]) > 0.7f)) continue;
+    for (int i = 2; i < p.count; i++) {
+      const Vec a = At(from.points[p.first]), b = At(from.points[p.first + i - 1]), c = At(from.points[p.first + i]);
+      const int n = std::clamp((int)(std::max({ Length(b - a), Length(c - a), Length(c - b) }) / 170) + 1, 1, 14);
+      for (int s = 0; s <= n; s++) for (int t = 0; t <= n - s; t++) { const Vec at = a + (b - a) * ((float)s / n) + (c - a) * ((float)t / n); obstacles.push_back(at.x); obstacles.push_back(at.y); obstacles.push_back(at.z); }
     }
   }
 }
+// ---- the end of the part for the other thread
 
 int Scene_Items(const float eye[3], float out[16][4]) {
   if (!ogame || !ogame->GetGameWorld() || !ogame->GetGameWorld()->voblist_items) return 0;

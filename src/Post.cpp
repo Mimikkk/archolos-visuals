@@ -142,14 +142,17 @@ static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4]
 // which texture of Direct3D belongs to which one of the game
 static std::unordered_map<const void*, IDirect3DTexture9*> g_pictures;
 static const void* g_pictureNow = nullptr;
-void Post_Picture(const void* picture) { g_pictureNow = picture; }
-IDirect3DTexture9* Post_TextureOf(const void* picture) {
+static bool g_covered = false;
+void Post_Picture(const void* picture, bool covered) { g_pictureNow = picture; g_covered = covered; }
+bool Post_HasRock() { return g_fastRelief && !g_is11 && !g_broken && g_device && g_vs && g_noise && g_depthSurface && g_set.rocks > 0; }
+IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights) {
   const auto it = g_pictures.find(picture);
   if (it == g_pictures.end()) return nullptr;
   // the heights keep a reference on it. Without them it may be gone
   const auto h = g_heights.find(it->second);
   if (h == g_heights.end() || !h->second.source) { g_pictures.erase(it); return nullptr; }
   h->second.seen = g_picture;
+  *heights = h->second.texture;
   return it->second;
 }
 static void DropHeights() {
@@ -318,6 +321,8 @@ static bool PlantShader(DWORD fvf, bool leaf) {
 
 // true: the shader is set, and the drawing has to be followed by ReliefOff
 static bool g_putPlant = false;
+// what the game wanted: does it write distances
+static DWORD g_putDepth = TRUE;
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
 static bool ReliefOn() {
@@ -353,6 +358,7 @@ static bool ReliefOn() {
       const float edge[4] = { 0, 0, blend ? 0.0f : 1.0f, 0 };
       g_device->SetPixelShaderConstantF(74, edge, 1);
       g_putPlant = g_plant && PlantShader(fvf, true);
+      if (g_plant) { g_device->GetRenderState(D3DRS_ZWRITEENABLE, &g_putDepth); if (!g_putDepth) Hook_SetState(g_device, D3DRS_ZWRITEENABLE, TRUE); }
       base->Release();
       return true;
     }
@@ -368,6 +374,7 @@ static bool ReliefOn() {
         if (!waits) { texture->AddRef(); g_wanted.push_back(texture); }
       }
     }
+    else if (g_covered) h.seen = g_picture;
     else {
       on = true;
       Kind(kind);
@@ -388,6 +395,7 @@ static bool ReliefOn() {
   return on;
 }
 static void ReliefOff() {
+  if (!g_putDepth) { Hook_SetState(g_device, D3DRS_ZWRITEENABLE, FALSE); g_putDepth = TRUE; }
   if (g_putPlant) { g_device->SetVertexShader(nullptr); g_putPlant = false; }
   g_device->SetPixelShader(nullptr);
   for (int i = 0; i < g_putCount; i++) { g_device->SetTexture(i, g_put[i]); if (g_put[i]) g_put[i]->Release(); g_put[i] = nullptr; }
@@ -913,10 +921,12 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   g_device->SetPixelShaderConstantF(33, place.world[0], 8);
   SetFrame();
   if (g_detail[0]) { g_device->SetTexture(5, g_detail[0]); for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(5, a, D3DTADDRESS_WRAP); for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) g_device->SetSamplerState(5, a, D3DTEXF_LINEAR); }
+  Profile_Mark("rock before");
   if (rock) {
     D3DVIEWPORT9 view{};
     g_device->GetViewport(&view);
     Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
+    Profile_Mark("rock");
   }
   if (litter) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);

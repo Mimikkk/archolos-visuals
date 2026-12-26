@@ -30,7 +30,7 @@ namespace ENGINE {
   void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height);
   void Rock_Drop();
   // Post.cpp: what Direct3D has for a picture of the game (zCTexture), if it has been drawn lately
-  IDirect3DTexture9* Post_TextureOf(const void* picture);
+  IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights);
 
   // Litter.cpp: stones and leaves on the ground
   bool Litter_Near(IDirect3DDevice9* device, const Place& place);
