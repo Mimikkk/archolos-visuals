@@ -477,10 +477,10 @@ float4 CloudIn(float3 way, float turn) {
 }
 // how much of a place is only fog, and shows what is behind it: the sky with its clouds. Otherwise trees and rocks in the distance would be
 // cut out of the clouds
-float FogOver(float z) { return smoothstep(0.55, 1.0, saturate((z - Sea.y) / max(Sea.z - Sea.y, 1))); }
+float FogOver(float z) { return smoothstep(0.88, 1.0, saturate((z - Sea.y) / max(Sea.z - Sea.y, 1))); }
 float4 PS_Cloud(float2 t : TEXCOORD0) : COLOR {
   float d = Raw(t);
-  [branch] if (!Sky(d) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2)) && FogOver(Far(d)) <= 0) return 0;
+  [branch] if (!Sky(d) && !Sky(Raw(t + Pixel.xy * 2)) && !Sky(Raw(t - Pixel.xy * 2)) && FogOver(Far(d) * length(Place(t, 1))) <= 0) return 0;
   return CloudIn(normalize(ToWorld(Place(t, 1))), Even(t / Pixel.xy));
 }
 
@@ -789,7 +789,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
   }
   // what the fog of the game hides completely is as good as sky
   [branch] if (!sky && Clouds.x > 0) {
-    float much = FogOver(Far(d0));
+    float much = FogOver(Far(d0) * length(Place(t, 1)));
     [branch] if (much > 0) {
       float4 cloud = tex2Dlod(Soft, float4(t, 0, 0)) * smoothstep(0, 0.12, normalize(ToWorld(Place(t, 1))).y);
       c = lerp(c, c * (1 - cloud.a) + cloud.rgb, much);
@@ -800,7 +800,7 @@ float4 PS_Early(float2 t : TEXCOORD0) : COLOR {
     float3 way = normalize(ToWorld(Place(t, 1))), haze = Haze(way);
     if (sky) c = lerp(haze, c, smoothstep(0.0, 0.12, way.y));
     // the game has put its own color there, as strong as the fog is
-    else c = max(c + (haze - Above.rgb) * saturate((Far(d0) - Sea.y) / max(Sea.z - Sea.y, 1)), 0);
+    else c = max(c + (haze - Above.rgb) * saturate((Far(d0) * length(Place(t, 1)) - Sea.y) / max(Sea.z - Sea.y, 1)), 0);
   }
   // mist lies low, thicker with distance, and moves slowly
   [branch] if (Weather.x > 0) {
@@ -1334,14 +1334,14 @@ float4 PS_Air(float2 t : TEXCOORD0) : COLOR {
         open = max(abs(f.x), abs(f.y)) < 0.98 ? step(f.z - 0.0010, tex2Dlod(FarMap, float4(f.x * 0.5 + 0.5, 0.5 - f.y * 0.5, 0, 0)).r) : 1;
       }
       // the air is thicker near the ground and never even
-      float thick = (0.35 + 0.65 * exp(-max(q.y - Weather.w, 0) / 700)) * (0.55 + 0.9 * Noises(float2(q.x + q.y * 0.7, q.z - q.y * 0.4) / 260 + time * 0.012).x);
+      float thick = (0.35 + 0.65 * exp(-max(q.y - Weather.w, 0) / 700)) * (0.80 + 0.40 * Noises(float2(q.x + q.y * 0.7, q.z - q.y * 0.4) / 420 + time * 0.012).x);
       float part = thick * step_ * exp(-at / 4200);
       full += part;
       seen += open * part;
     }
     // forward: most of the light goes on in the direction that it had
     float to = dot(way, SunWay.xyz), g = 0.74, phase = (1 - g * g) / pow(max(1 + g * g - 2 * g * to, 0.01), 1.5) * 0.25;
-    beams = lerp(dot(SunColor.rgb, kLight), SunColor.rgb, 0.6) * seen / 2600 * phase * lerp(0.35, 1, saturate(4 * seen / max(full, 1) * (1 - seen / max(full, 1)))) * ShadowSet.y * saturate(ShadowSet.x) * (1 - 0.8 * Clouds.y);
+    beams = lerp(dot(SunColor.rgb, kLight), SunColor.rgb, 0.6) * seen / 5200 * min(phase, 1.1) * lerp(0.20, 1, saturate(4 * seen / max(full, 1) * (1 - seen / max(full, 1)))) * ShadowSet.y * saturate(ShadowSet.x) * (1 - 0.8 * Clouds.y);
   }
   // by day the glow drowns in the light. In rain there is more to shine on
   float day = saturate(dot(Above.rgb, float3(0.4, 0.4, 0.2)) * 2.2) * Rain.w;

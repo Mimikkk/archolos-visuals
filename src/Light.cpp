@@ -439,6 +439,9 @@ Place PlaceNow(zCCamera& camera) {
   r.above[1] = fog.g / 255.0f;
   r.above[2] = fog.b / 255.0f;
 
+  // In a world with a sky the range of the weather counts. What the renderer says may be the fog of a house that has just been drawn
+  if (sky->resultFogFar > sky->resultFogNear + 100) { r.sea[1] = sky->resultFogNear; r.sea[2] = sky->resultFogFar; }
+
   // a wet ground needs a minute of rain, and four minutes to dry
   static const bool dry = GetEnvironmentVariableA("ZVISUALS_DRY", nullptr, 0) > 0;
   const float rain = dry ? 0 : std::clamp(sky->rainFX.outdoorRainFXWeight, 0.0f, 1.0f);
