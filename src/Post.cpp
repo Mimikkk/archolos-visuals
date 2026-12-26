@@ -48,8 +48,8 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf", "VS_Wall" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, VS_WALL, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
 static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock" };
 enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, SHADERS };
@@ -142,8 +142,8 @@ static float g_reliefDepth = 0, g_reliefSun[4] = { 0, 1, 0, 0 }, g_reliefLamp[4]
 // which texture of Direct3D belongs to which one of the game
 static std::unordered_map<const void*, IDirect3DTexture9*> g_pictures;
 static const void* g_pictureNow = nullptr;
-static bool g_covered = false;
-void Post_Picture(const void* picture, bool covered) { g_pictureNow = picture; g_covered = covered; }
+static bool g_covered = false, g_turned = false;
+void Post_Picture(const void* picture, bool covered, bool turned) { g_pictureNow = picture; g_covered = covered; g_turned = turned; }
 bool Post_HasRock() { return g_fastRelief && !g_is11 && !g_broken && g_device && g_vs && g_noise && g_depthSurface && g_set.rocks > 0; }
 IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights) {
   const auto it = g_pictures.find(picture);
@@ -244,7 +244,7 @@ static void ReliefFog() {
 
 static void SetDetail() {
   IDirect3DTexture9* const picture = g_detailKind >= 0 ? g_detail[g_detailKind] : nullptr;
-  const float strength[4] = { picture ? g_set.detail : 0, g_detailWorld, 0, 0 };
+  const float strength[4] = { picture ? g_set.detail : 0, g_detailWorld, 0, g_turned ? 1.0f : 0.0f };
   g_device->SetPixelShaderConstantF(74, strength, 1);
   if (picture) g_device->SetTexture(5, picture);
 }
@@ -319,6 +319,21 @@ static bool PlantShader(DWORD fvf, bool leaf) {
   return true;
 }
 
+void Post_WallLight(const Place& place) {
+  const float numbers[16] = { 1.3f * g_set.relief, 2600, 0.5f * g_set.gloss, place.weather[1], g_reliefSun[0], g_reliefSun[1], g_reliefSun[2], g_reliefSun[3], g_reliefLamp[0], g_reliefLamp[1], g_reliefLamp[2], g_reliefLamp[3], g_reliefUp[0], g_reliefUp[1], g_reliefUp[2], 0 };
+  const float fog[8] = { place.above[0], place.above[1], place.above[2], 1, place.sea[1], place.sea[2], 1, 0 };
+  g_device->SetPixelShaderConstantF(0, numbers, 4);
+  g_device->SetPixelShaderConstantF(60, fog, 2);
+}
+float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain) {
+  D3DSURFACE_DESC d{};
+  picture->GetLevelDesc(0, &d);
+  const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 }, detail[4] = { g_detail[grain] ? g_set.detail : 0, grain == 2 ? 2.0f : 1.0f, 0, turned ? 1.0f : 0.0f };
+  g_device->SetPixelShaderConstantF(62, size, 1);
+  g_device->SetPixelShaderConstantF(74, detail, 1);
+  if (g_detail[grain]) g_device->SetTexture(5, g_detail[grain]);
+  return size[0];
+}
 // true: the shader is set, and the drawing has to be followed by ReliefOff
 static bool g_putPlant = false;
 // what the game wanted: does it write distances
@@ -925,8 +940,11 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
   if (rock) {
     D3DVIEWPORT9 view{};
     g_device->GetViewport(&view);
-    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
+    Rock_Draw(g_device, g_moreVs[VS_ROCK], g_ps[ROCK], g_moreVs[VS_WALL], g_ps[RELIEFFAST], g_noise, eye, place, std::min(g_set.rocks, 1.5f), (int)view.Height);
     Profile_Mark("rock");
+    // walls have used some registers for something else
+    g_device->SetPixelShaderConstantF(3, &eye.nearest, 1);
+    g_device->SetTexture(5, g_detail[0]);
   }
   if (litter) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);

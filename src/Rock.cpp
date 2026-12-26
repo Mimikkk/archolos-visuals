@@ -22,7 +22,7 @@ struct RockCorner { float x, y, z, u, v; DWORD turned; };
 // rim: what lies at each corner, room: how much free space is in front of it
 struct RockPiece { RockCorner c[3]; DWORD rim, room; };
 // pieces with the same picture. block: a part of the square, for how fine it is drawn
-struct RockBatch { const void* picture; int block; UINT from, count; float low[3], high[3]; bool large; };
+struct RockBatch { const void* picture; int kind, block; UINT from, count; float low[3], high[3]; bool large; };
 struct RockCell { IDirect3DVertexBuffer9* pieces = nullptr; std::vector<RockBatch> batches; float low[3], high[3]; bool ready = false; };
 static std::unordered_map<unsigned, RockCell> g_rock;
 static unsigned g_rockWorld = 0;
@@ -78,16 +78,24 @@ struct RockJob { unsigned world, key; int x, z; RockSource from; std::vector<Roc
 static void BuildRock(RockJob& cell) {
   const int cx = cell.x, cz = cell.z;
   static std::vector<RockTriangle> from, todo;
-  static std::vector<float> obstacles;
-  Scene_Rock(cell.from, from, obstacles);
+  static std::vector<float> obstacles, water;
+  Scene_Rock(cell.from, from, obstacles, water);
   if (from.empty()) return;
   static std::unordered_map<unsigned long long, std::vector<float>> boxes;
   boxes.clear();
   auto box = [](float x, float y, float z) { return (unsigned long long)((int)floorf(x / 420) & 0xFFFFF) << 40 | (unsigned long long)((int)floorf(y / 420) & 0xFFFFF) << 20 | (unsigned long long)((int)floorf(z / 420) & 0xFFFFF); };
   for (size_t i = 0; i < obstacles.size(); i += 3) { auto& b = boxes[box(obstacles[i], obstacles[i + 1], obstacles[i + 2])]; if (b.size() < 90) b.insert(b.end(), &obstacles[i], &obstacles[i] + 3); }
+  static std::unordered_map<unsigned long long, std::vector<float>> falls;
+  falls.clear();
+  for (size_t i = 0; i < water.size(); i += 3) { auto& b = falls[box(water[i], water[i + 1], water[i + 2])]; if (b.size() < 300) b.insert(b.end(), &water[i], &water[i] + 3); }
   // up to 4 m: how far something is that lies in front of this place
   auto room = [&](const RockPoint& p) {
     float best = 400;
+    if (!falls.empty()) for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
+      const auto b = falls.find(box(p.at[0] + x * 420, p.at[1] + y * 420, p.at[2] + z * 420));
+      if (b == falls.end()) continue;
+      for (size_t i = 0; i < b->second.size(); i += 3) { const float d[3] = { b->second[i] - p.at[0], b->second[i + 1] - p.at[1], b->second[i + 2] - p.at[2] }; if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 460.0f * 460.0f) return 0.0f; }
+    }
     if (boxes.empty()) return best;
     for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) for (int z = -1; z <= 1; z++) {
       const auto b = boxes.find(box(p.at[0] + x * 420, p.at[1] + y * 420, p.at[2] + z * 420));
@@ -99,7 +107,7 @@ static void BuildRock(RockJob& cell) {
     }
     return best;
   };
-  struct Piece { RockPiece piece; const void* picture; int block; };
+  struct Piece { RockPiece piece; const void* picture; int kind, block; };
   static std::vector<Piece> all;
   all.clear();
   for (const RockTriangle& t : from) {
@@ -140,12 +148,13 @@ static void BuildRock(RockJob& cell) {
         piece.piece.c[i] = { p.at[0], p.at[1], p.at[2], p.u, p.v, PackTurned(p.turned, p.light) };
         mx += p.at[0] / 3; mz += p.at[2] / 3;
       }
-      auto r = [&](int i) { return (DWORD)(a.p[i].rim == 1 ? 255 : a.p[i].rim == 2 ? 128 : 0); };
+      auto r = [&](int i) { return (DWORD)(a.p[i].rim == 1 ? 255 : a.p[i].rim == 2 ? 128 : a.p[i].rim == 3 ? 64 : 0); };
       piece.piece.rim = r(0) << 16 | r(1) << 8 | r(2);
       DWORD free_[3];
-      for (int i = 0; i < 3; i++) free_[i] = (DWORD)(std::clamp((room(a.p[i]) - 40) / 360, 0.0f, 1.0f) * 255);
+      for (int i = 0; i < 3; i++) free_[i] = a.kind != SHAPE_ROCK ? 255 : (DWORD)(std::clamp((room(a.p[i]) - 40) / 360, 0.0f, 1.0f) * 255);
       piece.piece.room = free_[0] << 16 | free_[1] << 8 | free_[2];
       piece.picture = a.picture;
+      piece.kind = a.kind;
       const int bx = std::clamp((int)((mx - cx * kCell) / kCell * 3), 0, 2), bz = std::clamp((int)((mz - cz * kCell) / kCell * 3), 0, 2);
       piece.block = (bx + bz * 3) * 2 + (most < 125 * 125 ? 1 : 0);
       all.push_back(piece);
@@ -156,7 +165,7 @@ static void BuildRock(RockJob& cell) {
   for (int c = 0; c < 3; c++) { cell.low[c] = 1e9f; cell.high[c] = -1e9f; }
   for (size_t i = 0; i < all.size(); i++) {
     cell.pieces[i] = all[i].piece;
-    if (cell.batches.empty() || cell.batches.back().picture != all[i].picture || cell.batches.back().block != all[i].block) cell.batches.push_back({ all[i].picture, all[i].block, (UINT)i, 0, { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f }, all[i].block % 2 == 0 });
+    if (cell.batches.empty() || cell.batches.back().picture != all[i].picture || cell.batches.back().block != all[i].block) cell.batches.push_back({ all[i].picture, all[i].kind, all[i].block, (UINT)i, 0, { 1e9f, 1e9f, 1e9f }, { -1e9f, -1e9f, -1e9f }, all[i].block % 2 == 0 });
     RockBatch& b = cell.batches.back();
     b.count++;
     for (const RockCorner& k : all[i].piece.c) {
@@ -235,7 +244,7 @@ bool Rock_Near(IDirect3DDevice9* device, const Place& place) {
   return !g_rock.empty();
 }
 
-void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height) {
+void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DVertexShader9* wallVs, IDirect3DPixelShader9* wallPs, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height) {
   if (!g_rockLayout) {
     std::vector<D3DVERTEXELEMENT9> l = { { 0, 0, D3DDECLTYPE_FLOAT2, 0, D3DDECLUSAGE_POSITION, 0 } };
     for (WORD i = 0; i < 3; i++) {
@@ -289,14 +298,25 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
   UINT pieces = 0, triangles = 0, calls = 0, lost = 0;
   const void* last = nullptr;
   IDirect3DTexture9* picture = nullptr;
+  // heights of 6 cm, 5.5 for beams, roofs, 2.5 for planks
+  static const float kHigh[6] = { 0, 0, 6.0f, 5.5f, 5.0f, 2.5f };
+  for (DWORD s : { 1, 2 }) {
+    const DWORD slot = D3DVERTEXTEXTURESAMPLER0 + s;
+    for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) device->SetSamplerState(slot, a, D3DTADDRESS_WRAP);
+    for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER }) device->SetSamplerState(slot, a, D3DTEXF_LINEAR);
+  }
+  for (const bool walls : { false, true }) {
+  if (walls) { device->SetVertexShader(wallVs); device->SetPixelShader(wallPs); last = nullptr; Post_WallLight(place); }
   for (auto& c : g_rock) {
     RockCell& cell = c.second;
     if (!cell.pieces || hidden(cell.low, cell.high)) continue;
     const float cellAway = way(cell.low, cell.high);
+    if (walls && cellAway > 2800) continue;
     for (size_t i = 0; i < cell.batches.size();) {
       const RockBatch& b = cell.batches[i];
       UINT count = b.count;
       size_t next = i + 1;
+      if ((b.kind != SHAPE_ROCK) != walls) { i = next; continue; }
       int level = cellAway > 13000 ? kLevels - 1 : kLevels - 2;
       // far squares: everything with the same picture at once
       if (cellAway > 9000) { while (next < cell.batches.size() && cell.batches[next].picture == b.picture) count += cell.batches[next++].count; }
@@ -304,10 +324,16 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
         const float d = way(b.low, b.high);
         level = d < 320 ? 0 : d < 1000 ? 1 : d < 2300 ? 2 : d < 4600 ? 3 : 4;
         if (!b.large) level = std::min(level + 1, kLevels - 1);
-        if (hidden(b.low, b.high)) { i = next; continue; }
+        if (hidden(b.low, b.high) || (walls && d > 2800)) { i = next; continue; }
       }
       i = next;
-      if (b.picture != last) { last = b.picture; IDirect3DTexture9* heights = nullptr; picture = Post_TextureOf(b.picture, &heights); device->SetTexture(0, picture); device->SetTexture(1, heights); }
+      if (b.picture != last) { last = b.picture; IDirect3DTexture9* heights = nullptr; picture = Post_TextureOf(b.picture, &heights); device->SetTexture(0, picture); device->SetTexture(1, heights);
+        if (walls && picture) {
+          device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 1, heights);
+          device->SetTexture(D3DVERTEXTEXTURESAMPLER0 + 2, picture);
+          const float size = Post_WallPicture(picture, b.kind == SHAPE_BEAMS, b.kind == SHAPE_STONE ? 0 : b.kind == SHAPE_BEAMS ? 3 : 2), wall[4] = { heights ? kHigh[b.kind] : 0.0f, b.kind == SHAPE_BEAMS ? 1.0f : 0.0f, size, 0 };
+          device->SetVertexShaderConstantF(76, wall, 1);
+        } }
       if (!picture) { lost += count; continue; }
       const Pattern& p = g_patterns[level];
       device->SetStreamSource(0, p.points, 0, 8);
@@ -318,6 +344,7 @@ void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPi
       device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, p.count, 0, p.triangles);
       pieces += count; triangles += count * p.triangles; calls++;
     }
+  }
   }
   device->SetStreamSourceFreq(0, 1);
   device->SetStreamSourceFreq(1, 1);

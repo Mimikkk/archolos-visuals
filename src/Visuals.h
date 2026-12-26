@@ -75,8 +75,9 @@ namespace ENGINE {
   // the color of the fog as it is drawn
   void PaleFog(float color[3]);
   // the picture (zCTexture) of the polygons that are drawn next
+  // turned: what is dark stands out
   // covered: Rock.cpp draws something in front of them
-  void Post_Picture(const void* picture, bool covered);
+  void Post_Picture(const void* picture, bool covered, bool turned);
   bool Post_HasRock();
   // The plant that is drawn next. at: its root in the world and its height, 0 = leaves of the world itself. how far its leaves move, tree or
   // not, 1 = light shines through. nullptr = no plant

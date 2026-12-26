@@ -27,8 +27,11 @@ namespace ENGINE {
 
   // Rock.cpp: cliffs with a shape
   bool Rock_Near(IDirect3DDevice9* device, const Place& place);
-  void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height);
+  void Rock_Draw(IDirect3DDevice9* device, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, IDirect3DVertexShader9* wallVs, IDirect3DPixelShader9* wallPs, IDirect3DTexture9* noise, const View& eye, const Place& place, float strength, int height);
   void Rock_Drop();
+  // Post.cpp: walls are painted by the shader of the relief, and need its numbers. Returns how many pixels the height map has
+  void Post_WallLight(const Place& place);
+  float Post_WallPicture(IDirect3DTexture9* picture, bool turned, int grain);
   // Post.cpp: what Direct3D has for a picture of the game (zCTexture), if it has been drawn lately
   IDirect3DTexture9* Post_TextureOf(const void* picture, IDirect3DTexture9** heights);
 

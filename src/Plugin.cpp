@@ -573,7 +573,8 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
     auto& list = *(zCArray<zCPolygon*>*)polygons;
     const int kind = list.GetNum() > 0 && list[0] ? MadeOf(list[0]->material) : -1;
     bark = kind == kBark;
-    Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr, Post_HasRock() && list.GetNum() > 0 && list[0] && Scene_IsRock(list[0]));
+    const int shape = list.GetNum() > 0 && list[0] ? Scene_Shape(list[0]) : 0;
+    Post_Picture(list.GetNum() > 0 && list[0] && list[0]->material ? list[0]->material->texture : nullptr, Post_HasRock() && shape == SHAPE_ROCK, shape == SHAPE_BEAMS);
     Post_Detail(kind == kBark ? -1 : kind, true);
   }
   // round logs and bark are drawn with all their folds already
@@ -584,7 +585,7 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   if (leaves > 0) Post_Plant(nowhere, leaves, true);
   Hook_Pack(manager, polygons, shader);
   if (leaves > 0) Post_Plant(nullptr, 0, false);
-  if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr, false); }
+  if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr, false, false); }
 }
 
 // the round spot below people and things: not together with real shadows
