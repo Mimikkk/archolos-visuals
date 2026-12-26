@@ -343,6 +343,9 @@ void __fastcall WorldRender_h(void* world, void* edx, zCCamera& camera) {
   if (TestHour() >= 0 && ogame && world == ogame->GetGameWorld()) SunNow(camera, 1, 1);
   if (ours) { g_camera = &camera; const View eye = Eye(); Post_Late(eye, seenSun, seenPlace); }
   if (eyes) { eyes->trafoObjToWorld = before; g_camera = nullptr; return; }
+  // ZVISUALS_SERIES: a picture every sixth of a second, for what changes with time
+  static const bool series = GetEnvironmentVariableA("ZVISUALS_SERIES", nullptr, 0) > 0;
+  if (series && g_testFrame % 300 >= 180 && g_testFrame % 10 == 0 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-s%02d.bmp", g_testFrame / 300, g_testFrame % 300 / 10 - 18); Post_Save(path); }
   // two moments of the same view show what moves in the wind
   if (g_testFrame % 300 == 286 && ogame && world == ogame->GetGameWorld()) { char path[64]; sprintf(path, "zVisuals-%02d-wind.bmp", g_testFrame / 300); Post_Save(path); }
   // the last picture of each part of a test

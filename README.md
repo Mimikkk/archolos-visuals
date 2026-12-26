@@ -48,7 +48,7 @@ The first start takes some seconds longer: the shaders are built once and kept i
 | `WetGround` | Rain makes the ground dark and leaves puddles that reflect. They dry in a few minutes |
 | `MorningMist` | Low mist from four to nine in the morning, and a little after rain |
 | `SoftTalks` | The background gets soft during a talk |
-| `Wind` | Trees, bushes and grass move |
+| `Wind` | Gusts run over the land. Branches sway, leaves tremble, bushes and ferns give way to people |
 | `Clouds` | Clouds with volume, lit by the sun, instead of the flat ones of the game. Rain covers the sky |
 | `Relief` | Stones, planks and ground get depth (parallax occlusion), bumps and small shadows. The heights are made from each texture while playing, so texture mods work as well |
 | `SunShadows` | Real shadows of trees, houses and people |
@@ -60,8 +60,9 @@ The first start takes some seconds longer: the shaders are built once and kept i
 | `Exposure` | The eye gets used to dark and bright places |
 | `SmoothOverTime` | Smooths edges with the pictures before (temporal anti-aliasing). Fine lines stop flickering |
 | `SurfaceDetail` | Fine grain of stone, wood, soil and sand, seen from close by |
-| `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there |
-| `GroundCover` | Small stones and leaves on the ground, and leaves that fall in forests |
+| `RockShape` | Cliffs, rocks and mountains get a real shape: blocks, pillars and cracks instead of a flat picture. Walls, roofs and planks stand out as well |
+| `Grass` | Grass on the ground, in the color of the ground. It moves with the wind, and bends away from feet and from items that lie there. Ferns, flowers, broad leaves and nettles stand between it |
+| `GroundCover` | Small stones and leaves on the ground, rubble at the foot of rocks, and leaves that fall in forests |
 | `Shader` | 0 = only the light of the night |
 
 The file `System\zVisuals.hlsl`, if there is one, replaces the shader of `src/Shader.hlsl`.

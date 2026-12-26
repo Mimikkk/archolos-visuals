@@ -735,8 +735,8 @@ Stone Ribs(float u, float3 w, float seed, float2 rough, float soft, bool full) {
   // each rib is broken at its own heights, aslant, so that no line runs through the whole wall
   float broken = (tall + (f - rib.x) * (Hash1(own * 31) - 0.5) * 0.8 + (rough.y - 0.5) * 26) / (210 + 330 * Hash1(own * 13 + 2)) + own * 9, piece = floor(broken), in_ = frac(broken);
   float below = Hash1(piece * 1.7 + own * 23 - 1.7), here = Hash1(piece * 1.7 + own * 23);
-  float step_ = smoothstep(0, (4 + soft) / 330, in_);
-  out_ *= lerp(0.30 + 0.92 * below, 0.30 + 0.92 * here, step_);
+  float step_ = smoothstep(0, (30 + soft) / 330, in_);
+  out_ *= lerp(0.46 + 0.62 * below, 0.46 + 0.62 * here, step_);
   // every piece is a flat face, and each of them is turned another way
   float across = (f - rib.x) / max(rib.y - rib.x, 14) - 0.5;
   out_ += (across * (lerp(below, here, step_) - 0.5) * 1.5 + (in_ - 0.5) * step_ * (Hash1(piece * 3.1 + own * 5) - 0.5) * 0.7) * 0.8;
@@ -793,10 +793,10 @@ float4 Closer(float3 p, float cm) {
 float Softness(float away) { return clamp(away * 0.0085, 6.5, 60); }
 // how far the large shape stands out, in cm. Near things go only as far as nobody bumps into
 float FarOut(float away) { return clamp((away - 2200) * 0.014, 0, 360); }
-// (31 cm where somebody could touch it, and up to 95 where nobody can)
-float NearOut(float away) { return lerp(31, 95, saturate((away - 550) / 1300)) * saturate(1.6 - away / 5000); }
+// (the same at every distance, or the rock would shrink when somebody comes closer)
+float NearOut(float away) { return 40 * saturate(1.6 - away / 5000); }
 float RockOut(float3 w, float3 n, float away) {
-  float steep = smoothstep(0.86, 0.60, n.y), near_ = NearOut(away), far_ = FarOut(away), soft = Softness(away);
+  float steep = smoothstep(0.66, 0.34, n.y), near_ = NearOut(away), far_ = FarOut(away), soft = Softness(away);
   float out_ = 1;
   [branch] if (near_ > 0) out_ += Beds(w, n, soft, true).high * near_;
   [branch] if (far_ > 0) out_ += Beds(w / kBig + 57, n, soft / kBig, false).high * far_;
@@ -824,7 +824,7 @@ void VS_Rock(float2 k : POSITION, float3 p1 : TEXCOORD0, float2 u1 : TEXCOORD1, 
   n = normalize(all.xyz * 2 - 1);
   // at a border with something else it goes back to the old surface. At the ground it stays out and goes down into the soil
   // (0.25: a steep slope begins there, and the rock runs out into it)
-  float back = smoothstep(0, 18, From(step(0.75, rim.xyz), a, p1, p2, p3)) * smoothstep(0, 95, From(step(abs(rim.xyz - 0.25), 0.1), a, p1, p2, p3));
+  float back = smoothstep(0, 60 + 0.5 * FarOut(length(old - eye)), From(step(0.75, rim.xyz), a, p1, p2, p3)) * smoothstep(0, 95, From(step(abs(rim.xyz - 0.25), 0.1), a, p1, p2, p3));
   float foot = 1 - smoothstep(0, 25, From(step(abs(rim.xyz - 0.5), 0.1), a, p1, p2, p3));
   float away = length(old - eye), out_ = RockOut(old, n, away) * back;
   // not into what stands in front of it: water, bridges, houses
@@ -841,7 +841,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   n = normalize(n);
   // solid: where it is now, with everything that has been done to it
   float3 w = at.xyz;
-  float away = length(p), pixel = away * RockSet.x, steep = smoothstep(0.86, 0.60, n.y) * RockSet.y * light.a, soft = max(Softness(away) * 0.6, 2 * pixel);
+  float away = length(p), pixel = away * RockSet.x, steep = smoothstep(0.66, 0.34, n.y) * RockSet.y * light.a, soft = max(Softness(away) * 0.6, 2 * pixel);
   float nearOut = NearOut(away), farOut = FarOut(away);
   float small = saturate(1.5 - pixel / 5) * steep, big = saturate(1.5 - pixel / 40) * steep;
   float3 side = normalize(cross(float3(0, 1, 0.001), n)), up = cross(n, side);
@@ -919,14 +919,14 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float3 painted = tex2Dgrad(Picture, uv, ux, uy).rgb, around = tex2Dlod(Picture, float4(uv, 0, 4)).rgb;
   float green = saturate((around.g - max(around.r * 0.97, around.b * 1.15)) * 14);
   // on what looks up it gets the color of the grass around it, and a steep wall is bare
-  float grows = green * smoothstep(0.42, 0.60, formed.y + (InSpace(w / 34 + 3) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
+  float grows = green * smoothstep(0.10, 0.35, n.y) * smoothstep(0.42, 0.60, formed.y + (InSpace(w / 34 + 3) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
   painted = lerp(dot(painted, kLight) * float3(0.66, 1.0, 0.52), painted, 0.18) * 0.90;
   paint = lerp(paint, painted, grows);
   paint = lerp(paint, dot(paint, kLight) * float3(1.12, 1.0, 0.84), (green - grows) * 0.8);
   green = grows;
-  float top = soil * smoothstep(0.44, 0.62, formed.y + (InSpace(w / 34 + 6) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
+  float top = soil * smoothstep(0.10, 0.35, n.y) * smoothstep(0.44, 0.62, formed.y + (InSpace(w / 34 + 6) - 0.5) * 0.45 + (InSpace(w / 110 + 13) - 0.5) * 0.35);
   paint = lerp(paint, dot(paint, kLight) * float3(0.66, 1.02, 0.50), top * 0.88);
-  paint = lerp(paint, lerp(dot(paint, kLight), paint, 0.50), soil * (1 - top));
+  paint = lerp(paint, dot(paint, kLight) * float3(1.08, 0.99, 0.86), soil * (1 - top));
   // the light of the game is yellow enough
   paint *= float3(0.93, 1.0, 1.10);
   // from close by: stone has a grain of its own
@@ -954,7 +954,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   paint *= 1 - 0.26 * streak * bare;
   float grey = dot(paint, kLight), spots = InSpace(w / 15 + 2) * 0.55 + InSpace(w / 52) * 0.45;
   paint = lerp(paint, max(grey, 0.14) * float3(1.26, 1.24, 1.10), 0.30 * smoothstep(0.60, 0.72, spots) * saturate(formed.y * 2 + 0.3) * bare);
-  float moss = smoothstep(0.45, 0.85, formed.y) * smoothstep(0.52, 0.66, InSpace(w / 74 + 8)) * bare;
+  float moss = smoothstep(0.10, 0.35, n.y) * smoothstep(0.45, 0.85, formed.y) * smoothstep(0.52, 0.66, InSpace(w / 74 + 8)) * bare;
   paint = lerp(paint, float3(0.17, 0.185, 0.075) * lerp(0.7, 1.4, grain.g * 0.6), 0.65 * moss);
   if (RockSet.w > 0) paint = 0.35;
 
@@ -967,7 +967,7 @@ float4 PS_Rock(float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 at : TEXCOORD
   float3 c = paint * (light.rgb + 0.035) * max(much, float3(0.36, 0.33, 0.29)) * lift;
   // grass is green, whatever color the light has
   float turf = max(grows, top * 0.9);
-  c = lerp(c, dot(c, kLight) * float3(0.94, 0.98, 0.56), 0.72 * turf);
+  c = lerp(c, dot(c, kLight) * float3(1.04, 1.0, 0.42), 0.75 * turf);
   c = lerp(saturate(c), Above.rgb, FogKept(away, Sea.y, Sea.z));
   return float4(c, 1);
 }
@@ -1602,7 +1602,7 @@ float4 ReliefColor(float4 light, float2 uv, float3 p, float3 round_, uniform boo
   float3 gu = (a * ux.x + b * uy.x) / det, gv = (a * ux.y + b * uy.y) / det;
   float away = length(p);
   float3 v = p / away;
-  float into = max(-dot(v, n), 0.30), steep = saturate(1.25 - abs(dot(n, ReliefUp.xyz)) * 1.6), most_ = Relief.x * (1 + 0.35 * steep * saturate(Relief.x * 0.4)) * (beams ? 3.4 : 1), deep = most_ * saturate((1 - away / (Relief.y * (1 + steep))) * 2);
+  float into = max(-dot(v, n), 0.30), steep = saturate(1.25 - abs(dot(n, ReliefUp.xyz)) * 1.6), most_ = Relief.x * (1 + 0.35 * steep * saturate(Relief.x * 0.4)) * (beams ? 2.0 : 1), deep = most_ * saturate((1 - away / (Relief.y * (1 + steep))) * 2);
   // Close to a wall one pixel of the height map covers many of the screen, and it would look like melted wax
   float drawn = 1;
   if (fast) { drawn = lerp(0.30, 1, saturate(max(length(ux), length(uy)) * HeightSize.x * 1.6)); deep *= drawn; }
