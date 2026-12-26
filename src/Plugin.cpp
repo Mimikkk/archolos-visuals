@@ -537,6 +537,7 @@ static bool IsPlant(zCVisual* visual) {
 }
 // what something is made of, by the name of its picture. See Post_Detail
 static const int kBark = 9;
+static float LeafOf(zCMaterial* material);
 static int MadeOf(zCMaterial* material) {
   zCTexture* texture = material ? material->texture : nullptr;
   if (!texture) return -1;
@@ -577,7 +578,12 @@ void __fastcall Pack_h(void* manager, void* polygons, void* shader) {
   }
   // round logs and bark are drawn with all their folds already
   if (relief) Post_Relief((bark ? 0.9f : 1.9f) * g_set.relief, 0.5f * g_set.gloss, g_wetNow);
+  float leaves = 0;
+  if (relief && g_set.wind > 0) { auto& list = *(zCArray<zCPolygon*>*)polygons; leaves = list.GetNum() > 0 && list[0] ? LeafOf(list[0]->material) : 0; }
+  const float nowhere[4] = {};
+  if (leaves > 0) Post_Plant(nowhere, leaves, true);
   Hook_Pack(manager, polygons, shader);
+  if (leaves > 0) Post_Plant(nullptr, 0, false);
   if (relief) { Post_Relief(0, 0, 0); Post_Picture(nullptr); }
 }
 
@@ -588,6 +594,24 @@ void __fastcall GroundShadow_h(zCVob* vob, zTRenderContext& context) {
   if (!(g_camera && g_personShadows && context.distVobToCam < 2600)) Hook_GroundShadow(vob, context);
 }
 
+// leaves in the world itself, by the name of their picture: how far they move, 0 = not at all
+static float LeafOf(zCMaterial* material) {
+  zCTexture* texture = material ? material->texture : nullptr;
+  if (!texture || !texture->hasAlpha) return 0;
+  static std::unordered_map<zCTexture*, float> known;
+  static unsigned world = 0;
+  if (world != Scene_World()) { world = Scene_World(); known.clear(); }
+  const auto it = known.find(texture);
+  if (it != known.end()) return it->second;
+  const zSTRING name = texture->GetObjectName();
+  const char* text = name.ToChar();
+  float much = 0;
+  for (const char* part : { "TREE", "NEEDLE", "BRANCH", "LEAF", "LEAVE", "BUSH", "TANNE", "FARN", "FERN", "GRASS", "PLANT", "WEED", "REED" }) if (text && strstr(text, part)) much = 1;
+  // ivy holds on to its wall
+  for (const char* part : { "IVY", "VINE", "EFEU" }) if (text && strstr(text, part)) much = 0.16f;
+  for (const char* part : { "BARK", "TRUNK", "WATER", "FENCE", "ZAUN", "NET" }) if (text && strstr(text, part)) much = 0;
+  return known[texture] = much;
+}
 static int DrawVob(zCVob* vob, zTRenderContext& context) {
   float depth = 0;
   // things that stand around get depth. People only get gloss and the folds of their clothes, and items nothing
@@ -621,7 +645,14 @@ static int DrawVob(zCVob* vob, zTRenderContext& context) {
   // people within the reach of the detailed shadows
   const bool person = depth > 0 && depth < 1 && g_personShadows && context.distVobToCam < 2600;
   if (person) Post_Person(true, &g_place);
+  const bool plant = depth >= 1 && g_set.wind > 0 && Post_OwnWind() && vob->type == zVOB_TYPE_NORMAL && IsPlant(vob->visual);
+  if (plant) {
+    const zTBBox3D& b = vob->bbox3D;
+    const float high = b.maxs[1] - b.mins[1], at[4] = { vob->trafoObjToWorld[0][3], b.mins[1], vob->trafoObjToWorld[2][3], std::max(high, 20.0f) };
+    Post_Plant(at, 1, high > 420);
+  }
   const int result = Hook_VobRender(vob, context);
+  if (plant) Post_Plant(nullptr, 0, false);
   if (person) Post_Person(false, nullptr);
   if (depth > 0) Post_Relief(0, 0, 0);
   if (tree) Post_Crown(nullptr);
@@ -632,7 +663,7 @@ int __fastcall VobRender_h(zCVob* vob, zTRenderContext& context) {
   // the engine of Gothic I cannot bend anything
   return DrawVob(vob, context);
 #else
-  if (g_set.wind <= 0 || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return DrawVob(vob, context);
+  if (g_set.wind <= 0 || Post_OwnWind() || !vob->visual || vob->m_AniMode != zVISUAL_ANIMODE_NONE || vob->type != zVOB_TYPE_NORMAL || !IsPlant(vob->visual)) return DrawVob(vob, context);
   const float strength = vob->m_aniModeStrength;
   vob->m_AniMode = zVISUAL_ANIMODE_WIND;
   vob->m_aniModeStrength = 0.6f * g_set.wind;

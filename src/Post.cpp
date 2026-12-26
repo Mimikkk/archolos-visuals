@@ -48,8 +48,8 @@ static IDirect3DSurface9* g_manySamples = nullptr;
 static bool IsOurDepth(IDirect3DSurface9* s) { return s && s == (g_manySamples ? g_manySamples : g_depthSurface); }
 static IDirect3DVertexShader9* g_vs = nullptr;
 // the others besides VS
-static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock" };
-enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, MORE_VS };
+static const char* const kVertexShaders[] = { "VS", "VS_Shadow", "VS_Grass", "VS_Spark", "VS_Litter", "VS_Falling", "VS_Rock", "VS_Plant", "VS_WorldLeaf" };
+enum { VS_SHADOW, VS_GRASS, VS_SPARK, VS_LITTER, VS_FALLING, VS_ROCK, VS_PLANT, VS_WORLDLEAF, MORE_VS };
 static IDirect3DVertexShader9* g_moreVs[MORE_VS] = {};
 static const char* const kPixelShaders[] = { "PS_Small", "PS_Blur", "PS_Final", "PS_Edges", "PS_Corner", "PS_CornerBlur", "PS_Early", "PS_RayStart", "PS_Ray", "PS_Shade", "PS_Ground", "PS_Water", "PS_Cloud", "PS_Height", "PS_Relief", "PS_Shadow", "PS_Grass", "PS_Half", "PS_ReliefFast", "PS_NoiseMap", "PS_ReliefLit", "PS_Air", "PS_Fire", "PS_Spark", "PS_Meter", "PS_Steady", "PS_Leaf", "PS_Litter", "PS_Rock" };
 enum { SMALL, BLUR, FINAL, EDGES, CORNER, CORNERBLUR, EARLY, RAYSTART, RAY, SHADE, GROUND, WATER, CLOUD, HEIGHT, RELIEF, SHADOW, GRASS, HALF, RELIEFFAST, NOISEMAP, RELIEFLIT, AIR, FIRE, SPARK, METER, STEADY, LEAF, LITTER, ROCK, SHADERS };
@@ -246,7 +246,78 @@ static void SetDetail() {
   if (picture) g_device->SetTexture(5, picture);
 }
 
+// Plants get their corners moved by the wind. Direct3D would do the light, so the shader has to do that as well
+static bool g_plant = false;
+static float g_plantNumbers[8] = {};
+bool Post_OwnWind() { return g_fastRelief && !g_is11 && !g_broken && g_device && g_vs && g_noise; }
+void Post_Plant(const float at[4], float much, bool tree) {
+  g_plant = at && Post_OwnWind();
+  if (!g_plant) return;
+  memcpy(g_plantNumbers, at, 16);
+  g_plantNumbers[4] = std::min(g_set.wind, 2.0f); g_plantNumbers[5] = much; g_plantNumbers[6] = tree ? 1.0f : 0.0f; g_plantNumbers[7] = 0;
+}
+// once in each picture, before the world is drawn
+static void PreparePlants(const Place& place) {
+  g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
+  for (auto a : { D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV }) g_device->SetSamplerState(D3DVERTEXTEXTURESAMPLER0, a, D3DTADDRESS_WRAP);
+  for (auto a : { D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER }) g_device->SetSamplerState(D3DVERTEXTEXTURESAMPLER0, a, D3DTEXF_LINEAR);
+  g_device->SetSamplerState(D3DVERTEXTEXTURESAMPLER0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+  g_device->SetVertexShaderConstantF(33, place.world[0], 8);
+  float feet[8][4] = {}, speed[8] = {};
+  const float at[3] = { place.world[0][3], place.world[1][3], place.world[2][3] };
+  Scene_Feet(at, feet, speed);
+  g_device->SetVertexShaderConstantF(100, feet[0], 8);
+}
+static bool PlantShader(DWORD fvf, bool leaf) {
+  const bool thing = fvf == (D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
+  if (!thing && fvf != (D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1)) return false;
+  D3DMATRIX w, v, p;
+  g_device->GetTransform(D3DTS_WORLD, &w);
+  g_device->GetTransform(D3DTS_VIEW, &v);
+  g_device->GetTransform(D3DTS_PROJECTION, &p);
+  float n[22][4] = {};
+  memcpy(n[0], g_plantNumbers, 32);
+  n[1][3] = leaf ? 1.0f : 0.0f;
+  for (int c = 0; c < 3; c++) for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) n[2 + c][r] += w.m[r][k] * v.m[k][c];
+  for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) n[5 + c][r] = p.m[r][c];
+  UINT count = 9;
+  if (thing) {
+    count = 22;
+    DWORD ambient = 0;
+    D3DMATERIAL9 m{};
+    g_device->GetRenderState(D3DRS_AMBIENT, &ambient);
+    g_device->GetMaterial(&m);
+    const float dark[3] = { (ambient >> 16 & 255) / 255.0f, (ambient >> 8 & 255) / 255.0f, (ambient & 255) / 255.0f };
+    float sum[3] = { m.Emissive.r + m.Ambient.r * dark[0], m.Emissive.g + m.Ambient.g * dark[1], m.Emissive.b + m.Ambient.b * dark[2] };
+    for (int i = 0; i < 4; i++) n[10 + i * 3][3] = -1;
+    int used = 0;
+    for (DWORD i = 0; i < 8 && used < 4; i++) {
+      BOOL on = FALSE;
+      D3DLIGHT9 l{};
+      if (FAILED(g_device->GetLightEnable(i, &on)) || !on || FAILED(g_device->GetLight(i, &l))) continue;
+      float* a = n[10 + used * 3], * b = n[11 + used * 3], * c = n[12 + used * 3];
+      const bool far_ = l.Type == D3DLIGHT_DIRECTIONAL;
+      const D3DVECTOR& at = far_ ? l.Direction : l.Position;
+      // lights are given in the world of Direct3D, which is not that of the game
+      const float length_ = far_ ? std::max(sqrtf(at.x * at.x + at.y * at.y + at.z * at.z), 0.001f) : 1;
+      const float q[4] = { at.x / length_, at.y / length_, at.z / length_, far_ ? 0.0f : 1.0f };
+      for (int k = 0; k < 3; k++) a[k] = q[0] * v.m[0][k] + q[1] * v.m[1][k] + q[2] * v.m[2][k] + q[3] * v.m[3][k];
+      a[3] = far_ ? 1.0f : 0.0f;
+      b[0] = l.Diffuse.r * m.Diffuse.r; b[1] = l.Diffuse.g * m.Diffuse.g; b[2] = l.Diffuse.b * m.Diffuse.b; b[3] = l.Range;
+      c[0] = l.Attenuation0; c[1] = l.Attenuation1; c[2] = l.Attenuation2;
+      sum[0] += l.Ambient.r * m.Ambient.r; sum[1] += l.Ambient.g * m.Ambient.g; sum[2] += l.Ambient.b * m.Ambient.b;
+      used++;
+    }
+    for (int k = 0; k < 3; k++) n[9][k] = sum[k];
+    n[9][3] = m.Diffuse.a;
+  }
+  g_device->SetVertexShaderConstantF(150, n[0], count);
+  g_device->SetVertexShader(g_moreVs[thing ? VS_PLANT : VS_WORLDLEAF]);
+  return true;
+}
+
 // true: the shader is set, and the drawing has to be followed by ReliefOff
+static bool g_putPlant = false;
 static IDirect3DBaseTexture9* g_put[3] = {};
 static int g_putCount = 0;
 static bool ReliefOn() {
@@ -281,6 +352,7 @@ static bool ReliefOn() {
       // trees are mixed with what is behind them: their edges are soft already
       const float edge[4] = { 0, 0, blend ? 0.0f : 1.0f, 0 };
       g_device->SetPixelShaderConstantF(74, edge, 1);
+      g_putPlant = g_plant && PlantShader(fvf, true);
       base->Release();
       return true;
     }
@@ -306,6 +378,8 @@ static bool ReliefOn() {
       g_device->SetPixelShader(g_ps[kind == 2 ? RELIEFLIT : g_fastRelief ? RELIEFFAST : RELIEF]);
       const float size[4] = { (float)std::clamp<UINT>(std::max(d.Width, d.Height), 16, 512), 0, 0, 0 };
       if (g_fastRelief) { g_device->SetPixelShaderConstantF(62, size, 1); ReliefFog(); SetDetail(); }
+      // the trunk of a tree leans with it
+      g_putPlant = g_plant && kind == 1 && (fvf & D3DFVF_NORMAL) && PlantShader(fvf, false);
     }
     h.seen = g_picture;
   }
@@ -314,6 +388,7 @@ static bool ReliefOn() {
   return on;
 }
 static void ReliefOff() {
+  if (g_putPlant) { g_device->SetVertexShader(nullptr); g_putPlant = false; }
   g_device->SetPixelShader(nullptr);
   for (int i = 0; i < g_putCount; i++) { g_device->SetTexture(i, g_put[i]); if (g_put[i]) g_put[i]->Release(); g_put[i] = nullptr; }
   g_putCount = 0;
@@ -339,6 +414,7 @@ void Post_ReliefLight(const float sun[4], const float lamp[4], const float up[4]
   memcpy(g_reliefUp, up, 16);
   memcpy(g_reliefSun, sun, 16); memcpy(g_reliefLamp, lamp, 16); }
 void Post_World(const Place& place) {
+  if (Post_OwnWind()) PreparePlants(place);
   memcpy(g_reliefRows, place.world, 48);
   if (g_device && !g_is11 && !g_broken && g_vs && g_set.detail > 0) for (int i = 0; i < 4; i++) if (!g_detail[i] && !g_noDetail) { const char name[] = { 'D', 'E', 'T', 'A', 'I', 'L', (char)('0' + i), 0 }; g_detail[i] = Painted(g_device, name); g_noDetail |= !g_detail[i]; }
 }
@@ -846,6 +922,7 @@ static void DrawGrass(const View& eye, const Sun& sun, const Place& place) {
     Litter_Draw(g_device, g_moreVs[VS_LITTER], g_ps[LITTER], eye, place);
     Litter_Fall(g_device, g_moreVs[VS_FALLING]);
   }
+  g_device->SetTexture(D3DVERTEXTEXTURESAMPLER0, g_noise);
   if (grass) Grass_Draw(g_device, g_moreVs[VS_GRASS], g_ps[GRASS], eye, place, std::min(g_set.grass, 1.6f) * place.rain[3]);
   if (began) g_device->EndScene();
   before->Apply();

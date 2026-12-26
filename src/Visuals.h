@@ -76,6 +76,10 @@ namespace ENGINE {
   void PaleFog(float color[3]);
   // the picture (zCTexture) of the polygons that are drawn next
   void Post_Picture(const void* picture);
+  // The plant that is drawn next. at: its root in the world and its height, 0 = leaves of the world itself. how far its leaves move, tree or
+  // not, 1 = light shines through. nullptr = no plant
+  void Post_Plant(const float at[4], float much, bool tree);
+  bool Post_OwnWind();
   void Post_Detail(int kind, bool world);
   // the next thing is a tree: middle of its crown seen from the camera, radius, a number of its own, 3 x nothing. nullptr = no tree
   void Post_Crown(const float* crown);

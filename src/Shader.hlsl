@@ -540,6 +540,13 @@ float4 PS_Shadow(float3 t : TEXCOORD0) : COLOR {
   return 0;
 }
 
+// The wind. Gusts travel over the land with 6 m each second, and between them it is almost calm. Trees, bushes and grass ask the same function
+static const float2 kWind = float2(0.85, 0.53);
+float Gust(float2 at) {
+  float g = Noises((at - kWind * Above.w * 600) / float2(1500, 1900)).x;
+  return lerp(0.28, 1.25, smoothstep(0.28, 0.74, g)) * (1 + 0.7 * Clouds.y);
+}
+
 // Grass: two crossed cards for each tuft. x: how far it reaches, y: how high it is
 float4 GrassSet : register(c48);
 // people and animals, then things that lie there: place, radius
@@ -562,9 +569,9 @@ void VS_Grass(float4 root : POSITION, float4 pack : COLOR1, float4 tone : COLOR0
   sincos(angle, s, co);
   float3 w = root.xyz + float3(co, 0, s) * k.x * wide;
   // the wind runs over it in waves, and gusts come and go
-  float gust = 0.55 + 0.45 * sin(Above.w * 0.37 + root.x / 2100 + root.z / 1700);
+  float gust = Gust(root.xz);
   float wave = (sin(Above.w * 1.7 + root.x / 210 + root.z / 330) * 0.6 + sin(Above.w * 3.9 + root.x / 90 + k.z * 6) * 0.22) * gust;
-  float2 lean = float2(0.8, 0.5) * (wave * 0.22 + 0.10) * (1 + 1.4 * Clouds.y) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
+  float2 lean = kWind * (wave * 0.20 + 0.42 * gust - 0.08) + (float2(k.z, frac(k.z * 5.7)) - 0.5) * 0.35;
   // whoever walks through it treads it down and to the side
   float flat_ = 0;
   for (int i = 0; i < 24; i++) {
@@ -1504,13 +1511,110 @@ float4 PS_ReliefFast(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TE
   return c;
 }
 
+#ifdef VERTEX
+// ================================================================ plants of the game
+// the place of the root, w: height, 0 = leaves that are a part of the world, and nobody knows of which tree
+float4 PlantAt : register(c150);
+// strength of the wind, how far leaves move, 1 = a tree
+float4 PlantHow : register(c151);
+// from the plant to the camera, and to the screen
+float4 PlantView[3] : register(c152);
+float4 PlantScreen[4] : register(c155);
+float4 PlantDark : register(c159);
+// direction and kind (1 = a direction, 0 = a place, -1 = none), color and range, how it fades
+float4 PlantLight[12] : register(c160);
+float3 Blown(float3 w) {
+  float t = Above.w, g = Gust(w.xz) * PlantHow.x;
+  float3 way = float3(kWind.x, 0, kWind.y), across = float3(-kWind.y, 0, kWind.x);
+  // branches: what is close together moves together, each part in its own rhythm
+  float part = InSpace(w / 260), other = InSpace(w.zyx / 210 + 19);
+  float slow = sin(t * (2.6 + 2.2 * part) + part * 40), quick = sin(t * (4.1 + 2.7 * other) + other * 47);
+  // leaves tremble
+  float3 leaf = float3(sin(t * 19 + dot(w, float3(0.13, 0.09, 0.11))), sin(t * 23 + dot(w, float3(0.07, 0.15, 0.12))), sin(t * 21 + dot(w, float3(0.11, 0.12, 0.08))));
+  float3 move = 0;
+  if (PlantHow.z > 0.5) {
+    float out_ = 1, high = 0;
+    if (PlantAt.w > 0) {
+      high = max(w.y - PlantAt.y, 0);
+      // near the trunk nothing moves by itself
+      out_ = saturate(length(w.xz - PlantAt.xz) / 220) * saturate(high / 250);
+      // the trunk: leans with the gust, and swings back
+      float bend = high / 1000, lean = 7 * g + 5 * g * sin(t * 1.55 + PlantAt.x * 0.01);
+      move += way * lean * bend * bend * 1.6;
+    }
+    move += (way * (0.45 + slow) * 9 + across * quick * 5 + float3(0, (slow * 0.6 + quick * 0.4) * 7, 0)) * g * out_ * PlantHow.y;
+    move += leaf * 1.7 * (0.3 + 0.7 * g) * saturate(out_ * 2) * PlantHow.y;
+  }
+  else {
+    // bushes, ferns, reeds: the higher, the more. They stand on the ground
+    float high = saturate((w.y - PlantAt.y) / max(PlantAt.w, 1)), much = high * high * min(PlantAt.w, 260);
+    move += (way * (0.55 * g + 0.40 * g * slow) + across * 0.20 * g * quick) * much * 0.17 * PlantHow.y + leaf * 0.9 * high * (0.3 + g) * PlantHow.y;
+    move.y -= length(move.xz) * 0.22 * high;
+    // whoever goes through pushes them aside
+    [unroll] for (int i = 0; i < 8; i++) {
+      float2 d = w.xz - Feet[i].xz;
+      float l = length(d), reach = Feet[i].w * 1.35 + 25, near_ = Feet[i].w > 1 ? saturate(1 - l / reach) * step(abs(w.y - Feet[i].y - 90), 170) : 0;
+      move.xz += d / max(l, 1) * near_ * high * 46;
+      move.y -= near_ * high * 14;
+    }
+  }
+  return move;
+}
+// how thick the leaves are around here. A crown is made of masses of leaves with air between them
+float Leaves(float3 w) { return InSpace(w / 185) * 0.66 + InSpace(w.zxy / 78 + 5) * 0.34; }
+void Plant(float3 at, out float4 o, out float3 p, out float4 mass) {
+  float3 eye = float3(World[0].w, World[1].w, World[2].w);
+  p = float3(dot(PlantView[0], float4(at, 1)), dot(PlantView[1], float4(at, 1)), dot(PlantView[2], float4(at, 1)));
+  float3 w = ToWorld(p) + eye, sun = normalize(ToWorld(SunWay.xyz) + float3(0, 0.0001, 0));
+  // less leaves towards the sun: it shines on them. + 1: 0 means that nobody has filled this in
+  float here = Leaves(w);
+  mass = float4(1 + saturate(0.5 + (here - Leaves(w + sun * 75)) * 2.1), saturate(0.5 + (here - Leaves(w + float3(0, 75, 0))) * 2.1), here, 0);
+  p = FromWorld(w + Blown(w) - eye);
+  float4 v = float4(p, 1);
+  o = float4(dot(PlantScreen[0], v), dot(PlantScreen[1], v), dot(PlantScreen[2], v), dot(PlantScreen[3], v));
+}
+// things that stand in the world: with a direction for each corner, and the light of Direct3D
+void VS_Plant(float4 at : POSITION, float3 turned : NORMAL, float2 u : TEXCOORD0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 n : TEXCOORD2, out float4 mass : TEXCOORD3) {
+  Plant(at.xyz, o, p, mass);
+  n = normalize(float3(dot(PlantView[0].xyz, turned), dot(PlantView[1].xyz, turned), dot(PlantView[2].xyz, turned)));
+  float3 sum = PlantDark.rgb;
+  [unroll] for (int i = 0; i < 4; i++) {
+    float4 a = PlantLight[i * 3], b = PlantLight[i * 3 + 1], c = PlantLight[i * 3 + 2];
+    float3 to = a.w > 0.5 ? -a.xyz : a.xyz - p;
+    float l = max(length(to), 0.01), fade = a.w > 0.5 ? 1 : a.w > -0.5 ? step(l, b.w) / max(c.x + c.y * l + c.z * l * l, 0.0001) : 0;
+    float d = dot(n, to / l);
+    // a leaf lets light through: its back is not black
+    sum += b.rgb * fade * lerp(max(d, 0), 0.38 + 0.42 * max(d, 0) + 0.16 * abs(d), PlantHow.w);
+  }
+  light = float4(saturate(sum), PlantDark.w);
+  uv = u;
+}
+// leaves of the world itself: their light is in the corners
+void VS_WorldLeaf(float4 at : POSITION, float4 color : COLOR0, float2 u : TEXCOORD0, out float4 o : POSITION, out float4 light : COLOR0, out float2 uv : TEXCOORD0, out float3 p : TEXCOORD1, out float3 n : TEXCOORD2, out float4 mass : TEXCOORD3) {
+  Plant(at.xyz, o, p, mass);
+  n = 0;
+  light = color;
+  uv = u;
+}
+#endif
+
 // Leaves and grasses of the game, everything with holes. The sun behind them shines through
-float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float2 at : VPOS) : COLOR {
+float4 PS_Leaf(float4 light : COLOR0, float2 uv : TEXCOORD0, float3 p : TEXCOORD1, float4 mass : TEXCOORD3, float2 at : VPOS) : COLOR {
   float4 c = tex2D(Picture, uv);
+  // a card that is seen from its edge is a smear
+  float3 card = cross(ddx(p), ddy(p));
+  float facing = abs(dot(card, p)) / max(length(card) * length(p), 1e-9);
   float3 v = normalize(p), base = c.rgb * light.rgb;
   // only what is green or yellow, not chains and fences
   float leaf = saturate((c.g - max(c.b, c.r * 0.80)) * 9), to = saturate(dot(v, ReliefSun.xyz));
   base *= 1 + leaf * ReliefSun.w * (0.12 + 1.25 * to * to * to) * float3(1.05, 1.12, 0.82);
+  if (mass.x > 0.5) {
+    // masses of leaves: bright where the sun gets to them, dark behind each other and below
+    float lit = mass.x - 1, day = saturate(ReliefSun.w * 1.5);
+    base *= lerp(1, lerp(lerp(0.78, 1.12, lit), lerp(0.46, 1.52, lit), day) * lerp(0.72, 1.18, mass.y), leaf);
+    base *= lerp(1, lerp(float3(0.90, 1.0, 1.06), float3(1.12, 1.04, 0.82), lit), leaf * day);
+    c.a *= lerp(1, smoothstep(0.05, 0.24, facing), saturate(length(p) / 300) * leaf);
+  }
   base = saturate(base);
   float fogged = FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y);
   // FogColor.a * FogKept(FogRange.z > 0.5 ? length(p) : p.z, FogRange.x, FogRange.y));
